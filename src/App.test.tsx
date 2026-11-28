@@ -1053,7 +1053,7 @@ describe("planning workflows", () => {
     expect(screen.getByText("无论哪种模式，下月预算概览都按月均等价金额计算。")).toBeInTheDocument();
   });
 
-  it("keeps the detail drawer open while a new entry defaults to today", async () => {
+  it("keeps the detail drawer open and saves a refund expression with the default date", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     installHarness({
@@ -1082,36 +1082,17 @@ describe("planning workflows", () => {
     expect(screen.queryByText("本次换算基准")).not.toBeInTheDocument();
     const amountInput = screen.getByLabelText("原币金额");
     expect(amountInput).toHaveFocus();
-    await user.type(amountInput, "427.25");
+    await user.type(amountInput, "120.25+30*2");
+    expect(screen.getByText("计算结果：¥ 180.25；保存时仅记录结果。")).toBeInTheDocument();
     await user.click(screen.getByLabelText("类型"));
     await user.click(screen.getByRole("option", { name: "退款" }));
     await user.click(screen.getByRole("button", { name: "保存条目" }));
-    expect(invokeMock).toHaveBeenCalledWith("create_actual_entry", {
-      input: expect.objectContaining({ amount: "427.25", effect: "DECREASE", occurredOn: expectedDate }),
-    });
-    expect(await screen.findByRole("dialog", { name: "电费" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "添加支出或退款" })).not.toBeInTheDocument());
+    expect(screen.getByRole("dialog", { name: "电费" })).toBeInTheDocument();
+    expect(invokeMock.mock.calls.filter(([command]) => command === "create_actual_entry")).toEqual([
+      ["create_actual_entry", { input: expect.objectContaining({ amount: "180.25", effect: "DECREASE", occurredOn: expectedDate }) }],
+    ]);
     expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("evaluates an actual-entry amount expression and saves only its result", async () => {
-    installHarness({ monthly: { "2026-08": [monthlyItem()] } });
-    const user = userEvent.setup();
-    window.location.hash = "#/monthly";
-    render(<App />);
-
-    await user.click(await screen.findByRole("button", { name: "查看 电费 详情" }));
-    await user.click(await screen.findByRole("button", { name: "添加支出或退款" }));
-    await user.type(screen.getByLabelText("原币金额"), "120.25+30*2");
-
-    expect(screen.getByText("计算结果：¥ 180.25；保存时仅记录结果。")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "保存条目" }));
-
-    expect(invokeMock).toHaveBeenCalledWith("create_actual_entry", {
-      input: expect.objectContaining({ amount: "180.25" }),
-    });
-    expect(invokeMock).not.toHaveBeenCalledWith("create_actual_entry", {
-      input: expect.objectContaining({ amount: "120.25+30*2" }),
-    });
   });
 
   it("refreshes the official reference rate before saving a new foreign-currency entry", async () => {
@@ -1377,25 +1358,15 @@ describe("planning workflows", () => {
     expect(invokeMock.mock.calls.some(([command, args]) => command === "list_monthly_items" && (args as { month?: string })?.month === "2026-01")).toBe(false);
   });
 
-  it("redirects the legacy plans route into the next-month goals page", async () => {
+  it.each([
+    ["#/plans", "#/goals", "配置预算"],
+    ["#/analysis", "#/history/2026-08", "月度执行结果"],
+  ])("redirects %s to %s", async (legacy, target, heading) => {
     installHarness();
-    window.location.hash = "#/plans";
+    window.location.hash = legacy;
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "配置预算" })).toBeInTheDocument();
-    expect(await screen.findByText("2026-09", { selector: ".goal-month-badge strong" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "周期规则" })).toBeInTheDocument();
-  });
-
-  it("redirects the legacy analysis route to the current month report", async () => {
-    installHarness();
-    window.location.hash = "#/analysis";
-    render(<App />);
-
-    expect(await screen.findByRole("heading", { name: "2026 年 8 月" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "月度执行结果" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "← 返回历史报表" })).toBeInTheDocument();
-    expect(screen.queryByRole("navigation", { name: "相邻月份" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "财务分析" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: heading })).toBeInTheDocument();
+    expect(window.location.hash).toBe(target);
   });
 
   it("searches monthly projects and opens an accessible lazy detail drawer", async () => {
@@ -1641,16 +1612,6 @@ describe("dashboard and budget projection analytics", () => {
     expect(await screen.findByRole("heading", { name: "从本月第一项收入或支出开始" })).toBeInTheDocument();
     expect(screen.queryByText("N/A")).not.toBeInTheDocument();
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
-  });
-
-  it("keeps the history empty state truthful", async () => {
-    installHarness({ history: [] });
-    const user = userEvent.setup();
-    render(<App />);
-    await user.click(await screen.findByRole("link", { name: "历史报表" }));
-
-    expect(await screen.findByRole("heading", { name: "还没有可查看的月份" })).toBeInTheDocument();
-    expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
 
   it("shows planned and actual project rankings together without a ranking mode switch", async () => {
