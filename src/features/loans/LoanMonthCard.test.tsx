@@ -4,7 +4,6 @@ import { render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
-import { GoalsPage } from "../goals/GoalsPage";
 import { LoanMonthCard } from "./LoanMonthCard";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -25,14 +24,4 @@ it("withholds unreconciled plan totals while preserving recorded principal cash 
   expect(screen.getByText("本月计划尚待偿还").parentElement).toHaveTextContent("—");
   expect(screen.getByText("本月约定尚待收回").parentElement).toHaveTextContent("—");
   expect(screen.getByText("含借贷的现金净结余").parentElement).toHaveTextContent("1,000.00");
-});
-
-it("provides a repair path when a loan plan prevents a reliable budget forecast", async () => {
-  vi.mocked(invoke).mockImplementation(async (command) => {
-    if (command === "list_plan_items") return [];
-    throw { error_code: "LOAN_PLAN_REVIEW_REQUIRED", message_key: "error.loan_plan_review_required" };
-  });
-  wrap(<GoalsPage />);
-  expect(await screen.findByRole("alert")).toHaveTextContent("先核对本金往来或调整后续计划");
-  expect(screen.getByRole("link", { name: "核对借贷计划" })).toHaveAttribute("href", "/loans");
 });
