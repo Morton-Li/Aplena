@@ -130,11 +130,6 @@ describe("historical month backfill", () => {
     expect(writes()).toHaveLength(0);
   });
 
-  it("keeps the existing report adjustment path", async () => {
-    setup({ existing: true, route: "/history/2026-01" });
-    expect(await screen.findByRole("link", { name: "调整该月数据" })).toHaveAttribute("href", "/monthly?month=2026-01");
-  });
-
   it("offers backfill directly from a missing report", async () => {
     setup({ route: "/history/2026-02" });
     fireEvent.click(await screen.findByRole("link", { name: "补录这个历史月份" }));

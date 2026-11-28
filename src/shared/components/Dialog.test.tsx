@@ -35,22 +35,12 @@ function SelectHarness() {
   </>;
 }
 
-function AutoFocusHarness() {
+function InitialFocusHarness({ preferred }: { preferred: boolean }) {
   const [open, setOpen] = useState(false);
   return <>
-    <button type="button" onClick={() => setOpen(true)}>Open autofocus dialog</button>
-    {open && <Dialog title="Autofocus dialog" onClose={() => setOpen(false)}>
-      <input autoFocus aria-label="Autofocus input" />
-    </Dialog>}
-  </>;
-}
-
-function PreferredFocusHarness() {
-  const [open, setOpen] = useState(false);
-  return <>
-    <button type="button" onClick={() => setOpen(true)}>Open preferred focus dialog</button>
-    {open && <Dialog title="Preferred focus dialog" onClose={() => setOpen(false)}>
-      <input data-dialog-initial-focus aria-label="Preferred input" />
+    <button type="button" onClick={() => setOpen(true)}>Open initial focus dialog</button>
+    {open && <Dialog title="Initial focus dialog" onClose={() => setOpen(false)}>
+      <input autoFocus={!preferred} data-dialog-initial-focus={preferred ? "" : undefined} aria-label="Initial field" />
     </Dialog>}
   </>;
 }
@@ -102,24 +92,15 @@ describe("Dialog", () => {
     expect(screen.queryByRole("dialog", { name: "Select dialog" })).not.toBeInTheDocument();
   });
 
-  it("restores the opener when a child takes autofocus during mount", async () => {
+  it.each([false, true])("focuses the initial field and restores the opener with preferred=%s", async (preferred) => {
     const user = userEvent.setup();
-    render(<AutoFocusHarness />);
-    const opener = screen.getByRole("button", { name: "Open autofocus dialog" });
+    render(<InitialFocusHarness preferred={preferred} />);
+    const opener = screen.getByRole("button", { name: "Open initial focus dialog" });
 
     await user.click(opener);
-    expect(screen.getByRole("textbox", { name: "Autofocus input" })).toHaveFocus();
+    expect(screen.getByRole("textbox", { name: "Initial field" })).toHaveFocus();
     await user.keyboard("{Escape}");
 
     expect(opener).toHaveFocus();
-  });
-
-  it("prioritizes an explicitly marked initial field over the earlier close button", async () => {
-    const user = userEvent.setup();
-    render(<PreferredFocusHarness />);
-
-    await user.click(screen.getByRole("button", { name: "Open preferred focus dialog" }));
-
-    expect(screen.getByRole("textbox", { name: "Preferred input" })).toHaveFocus();
   });
 });

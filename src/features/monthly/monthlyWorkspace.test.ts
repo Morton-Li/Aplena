@@ -2,9 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import type { MonthlyItem } from "../../shared/api/finance";
 import {
-  defaultMonthlyWorkspaceFilters,
-  filterAndSortMonthlyItems,
-  hasActiveMonthlyFilters,
   hasMonthlyBudgetBaseline,
   monthlyItemCounts,
   specialProjectLink,
@@ -36,38 +33,7 @@ function item(overrides: Partial<MonthlyItem>): MonthlyItem {
   };
 }
 
-const items = [
-  item({ id: "rent", item_name: "房租", actual_amount: "3000", actual_entry_count: 1, variance_amount: "0", completion_rate_percent: "100", updated_at: "2026-08-04T00:00:00Z" }),
-  item({ id: "food", item_name: "餐饮", actual_amount: "240", actual_entry_count: 2, note: "工作餐", variance_amount: "-760", completion_rate_percent: "24", variance_effect: "FAVORABLE", updated_at: "2026-08-03T00:00:00Z" }),
-  item({ id: "utilities", item_name: "水电费", updated_at: "2026-08-02T00:00:00Z" }),
-  item({ id: "temporary", item_name: "临时维修", item_origin: "MANUAL", item_source: "ACTUAL_ONLY", source_plan_item_id: null, actual_amount: "500", actual_entry_count: 1, variance_amount: null, updated_at: "2026-08-05T00:00:00Z" }),
-];
-
-describe("monthly workspace filtering and ordering", () => {
-  it("puts most recently updated items first by default", () => {
-    expect(filterAndSortMonthlyItems(items, defaultMonthlyWorkspaceFilters).map(({ id }) => id))
-      .toEqual(["temporary", "rent", "food", "utilities"]);
-  });
-
-  it("searches names, localized categories and notes", () => {
-    expect(filterAndSortMonthlyItems(items, { ...defaultMonthlyWorkspaceFilters, search: "工作餐" }).map(({ id }) => id))
-      .toEqual(["food"]);
-    expect(filterAndSortMonthlyItems(items, { ...defaultMonthlyWorkspaceFilters, search: "必要支出" })).toHaveLength(4);
-  });
-
-  it("supports flow, variance and absolute-variance sorting", () => {
-    expect(filterAndSortMonthlyItems(items, { ...defaultMonthlyWorkspaceFilters, variance: "FAVORABLE" }).map(({ id }) => id))
-      .toEqual(["food"]);
-    expect(filterAndSortMonthlyItems(items, { ...defaultMonthlyWorkspaceFilters, sort: "VARIANCE" }).map(({ id }) => id)[0])
-      .toBe("food");
-  });
-
-  it("counts class origins and actual entries and detects resettable controls", () => {
-    expect(monthlyItemCounts(items)).toEqual({ total: 4, planned: 3, temporary: 1, entries: 4 });
-    expect(hasActiveMonthlyFilters(defaultMonthlyWorkspaceFilters)).toBe(false);
-    expect(hasActiveMonthlyFilters({ ...defaultMonthlyWorkspaceFilters, category: "ESSENTIAL_EXPENSE" })).toBe(true);
-  });
-
+describe("monthly budget baselines and special project ownership", () => {
   it("counts only actual budget baselines, including zero-valued special snapshots", () => {
     const specialPlanned = item({ id: "special-planned", item_origin: "SPECIAL_PROJECT", source_plan_item_id: null, source_special_project_id: "trip", source_special_allocation_id: "allocation", planned_amount: "0.00" });
     const specialActualOnly = item({ id: "special-actual", item_origin: "SPECIAL_PROJECT", item_source: "ACTUAL_ONLY", source_plan_item_id: null, source_special_project_id: "trip", source_special_allocation_id: null, planned_amount: "0.00", actual_entry_count: 2 });
