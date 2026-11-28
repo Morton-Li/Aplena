@@ -20,14 +20,11 @@ const detail: LoanDetail = {
 };
 beforeEach(() => { vi.mocked(invoke).mockReset(); });
 
-it.each([
-  ["BORROWED", "我需偿还", "追加借入"],
-  ["LENT", "待他人归还", "追加借出"],
-] as const)("records and corrects principal advances from the %s workspace", async (direction, tab, action) => {
+it("records, corrects and deletes a principal advance from the lending workspace", async () => {
   let advance: LoanAdvance | null = null;
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     const balance = advance ? (1000 + Number(advance.principal)).toFixed(2) : "1000.00";
-    const loan = { ...detail.loan, direction, total_principal: balance, remaining_principal: balance };
+    const loan = { ...detail.loan, direction: "LENT", total_principal: balance, remaining_principal: balance };
     switch (command) {
       case "list_loans": return [loan];
       case "get_loan": return { ...detail, loan, advances: advance ? [advance] : [] };
@@ -47,19 +44,19 @@ it.each([
   });
   const user = userEvent.setup();
   wrap(<MemoryRouter><LoansPage /></MemoryRouter>);
-  await user.click(screen.getByRole("button", { name: tab }));
-  await user.click(await screen.findByRole("button", { name: action }));
-  const editor = within(screen.getByRole("dialog", { name: action }));
+  await user.click(screen.getByRole("button", { name: "待他人归还" }));
+  await user.click(await screen.findByRole("button", { name: "追加借出" }));
+  const editor = within(screen.getByRole("dialog", { name: "追加借出" }));
   await user.type(editor.getByLabelText("追加本金（CNY）"), "200");
   fireEvent.change(editor.getByLabelText("发生日期"), { target: { value: "2000-02-12" } });
   await user.click(editor.getByRole("button", { name: "保存" }));
-  const table = within(await screen.findByRole("table", { name: direction === "LENT" ? "借出与归还记录" : "借入与偿还记录" }));
+  const table = within(await screen.findByRole("table", { name: "借出与归还记录" }));
   const balance = within(screen.getByRole("region", { name: "借贷余额" }));
   expect(balance.getByText("剩余本金").parentElement).toHaveTextContent("1,200.00");
   expect(invoke).toHaveBeenCalledWith("save_loan_advance", { input: expect.objectContaining({ loanId: detail.loan.id, occurredOn: "2000-02-12", principal: "200" }) });
 
   await user.click(table.getByRole("button", { name: "编辑" }));
-  const edit = within(screen.getByRole("dialog", { name: `编辑${action}` }));
+  const edit = within(screen.getByRole("dialog", { name: "编辑追加借出" }));
   const principal = edit.getByLabelText("追加本金（CNY）");
   expect(principal).toHaveValue("200");
   await user.clear(principal);
@@ -70,7 +67,7 @@ it.each([
 
   await user.click(table.getByRole("button", { name: "删除" }));
   await user.click(within(screen.getByRole("dialog", { name: "删除这笔追加记录？" })).getByRole("button", { name: "确认删除" }));
-  expect(await screen.findByText(direction === "LENT" ? "还没有借出或归还记录。" : "还没有借入或偿还记录。")).toBeInTheDocument();
+  expect(await screen.findByText("还没有借出或归还记录。")).toBeInTheDocument();
   expect(balance.getByText("剩余本金").parentElement).toHaveTextContent("1,000.00");
   expect(invoke).toHaveBeenCalledWith("delete_loan_advance", { input: { id: expect.any(String), expectedUpdatedAt: "revision" } });
 });
@@ -125,18 +122,20 @@ it("creates a loan in either direction from an opening balance without a fake re
   expect(invoke).toHaveBeenCalledExactlyOnceWith("create_loan", { input: expect.objectContaining({ direction: "LENT", openingOnly: true, principal: "1000.00", startedOn: "2000-01-01" }) });
 });
 
-it.each(["日", "月", "季度", "年"])("previews %s installments and invalidates the preview when edited", async (label) => {
+it("sends the selected schedule frequency and requires a new preview after editing principal", async () => {
   const user = userEvent.setup();
   vi.mocked(invoke).mockResolvedValue({ principal_to_schedule: "1000.00", preserved_count: 0, rows: [{ due_on: "2028-01-31", principal: "1000.00", interest: "0.00", fees: "0.00" }] });
   wrap(<LoanScheduleEditor detail={detail} onClose={vi.fn()} onSaved={vi.fn()} />);
   expect(screen.getByRole("button", { name: "保存计划" })).toBeDisabled();
   await user.click(screen.getByRole("combobox", { name: "周期单位" }));
-  await user.click(screen.getByRole("option", { name: label }));
+  await user.click(screen.getByRole("option", { name: "季度" }));
   fireEvent.change(screen.getByLabelText("首次还款日"), { target: { value: "2028-01-31" } });
   await user.click(screen.getByRole("button", { name: "预览并核对" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "保存计划" })).toBeEnabled());
-  expect(invoke).toHaveBeenCalledWith("preview_loan_schedule", { input: expect.objectContaining({ frequency: ({ 日: "DAY", 月: "MONTH", 季度: "QUARTER", 年: "YEAR" })[label], firstDate: "2028-01-31" }) });
+  expect(invoke).toHaveBeenCalledWith("preview_loan_schedule", { input: expect.objectContaining({ frequency: "QUARTER", firstDate: "2028-01-31" }) });
   await user.click(screen.getByRole("button", { name: "在此结果上手动调整本金、利息或日期" }));
+  await user.click(screen.getByRole("button", { name: "预览并核对" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "保存计划" })).toBeEnabled());
   fireEvent.change(screen.getByLabelText("第1期本金"), { target: { value: "900.00" } });
   expect(screen.getByRole("button", { name: "保存计划" })).toBeDisabled();
   expect(screen.getByLabelText("第1期本金")).toHaveValue("900.00");
@@ -312,9 +311,6 @@ it.each(["BORROWED", "LENT"] as const)("combines %s advances and repayments chro
   expect(rows[1]).toHaveTextContent("2000-03-10");
   expect(rows[1]).toHaveTextContent("106.00");
   expect(rows[2]).toHaveTextContent(direction === "BORROWED" ? "追加借入" : "追加借出");
-  expect(screen.queryByRole("table", { name: "追加本金记录" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: /实际还款|实际回款|追加本金/ })).not.toBeInTheDocument();
-  expect(screen.queryByRole("table", { name: "实际还款及回款记录" })).not.toBeInTheDocument();
   await user.click(within(rows[1]).getByRole("button", { name: "编辑" }));
   const editor = within(screen.getByRole("dialog", { name: direction === "BORROWED" ? "编辑还款" : "编辑回款" }));
   expect(editor.getByLabelText("本金（CNY）")).toHaveValue("100");

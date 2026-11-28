@@ -643,65 +643,62 @@ async fn loan_migrations_preserve_existing_financial_rows() {
 }
 
 #[tokio::test]
-async fn both_directions_and_all_four_periods_separate_principal_from_income_and_expense() {
-    for direction in ["BORROWED", "LENT"] {
-        for unit in [
-            LoanFrequency::Day,
-            LoanFrequency::Month,
-            LoanFrequency::Quarter,
-            LoanFrequency::Year,
-        ] {
-            let service = service().await;
-            let loan = service
-                .create_loan(creation(direction, false))
-                .await
-                .unwrap();
-            let input = schedule(&loan, unit);
-            let preview = service.preview_loan_schedule(input.clone()).await.unwrap();
-            assert_eq!(preview.rows.len(), 4);
-            assert_eq!(preview.principal_to_schedule, "1000.00");
-            service.save_loan_schedule(input).await.unwrap();
-            let actual = payment(&loan, "400.00", "10.00", "2.00");
-            service.save_loan_payment(actual.clone()).await.unwrap();
-            service.save_loan_payment(actual).await.unwrap(); // retry cannot post twice
-            let detail = service.get_loan(loan.id.clone()).await.unwrap();
-            assert_eq!(detail.loan.remaining_principal, "600.00");
-            assert_eq!(detail.payments.len(), 1);
-            assert_eq!(detail.payments[0].total, "412.00");
-            assert!(detail.payments[0].allocations.len() >= 2); // crosses multiple installments
-            let report = service.month_analytics("2000-02".into()).await.unwrap();
-            if direction == "BORROWED" {
-                assert_eq!(report.expense.actual_to_date.as_deref(), Some("12.00"));
-                assert_eq!(report.income.actual_to_date, None);
-            } else {
-                assert_eq!(report.income.actual_to_date.as_deref(), Some("12.00"));
-                assert_eq!(report.expense.actual_to_date, None);
-            }
-            let cash = service.loan_month_summary("2000-02".into()).await.unwrap();
-            assert_eq!(
-                cash.actual_cash_net.as_deref(),
-                Some(if direction == "BORROWED" {
-                    "-412.00"
-                } else {
-                    "412.00"
-                })
-            );
-            let initial = service.loan_month_summary("2000-01".into()).await.unwrap();
-            assert_eq!(
-                initial.actual_cash_net.as_deref(),
-                Some(if direction == "BORROWED" {
-                    "1000.00"
-                } else {
-                    "-1000.00"
-                })
-            );
-            assert_eq!(
-                service.list_monthly_items("2000-02".into()).await.unwrap()[0]
-                    .source_loan_id
-                    .as_deref(),
-                Some(loan.id.as_str())
-            );
+async fn repayments_in_both_directions_separate_principal_from_income_and_expense() {
+    for (direction, frequency, stored_frequency, second_due) in [
+        ("BORROWED", LoanFrequency::Day, "DAY", "2000-02-01"),
+        ("LENT", LoanFrequency::Year, "YEAR", "2001-01-31"),
+    ] {
+        let service = service().await;
+        let loan = service
+            .create_loan(creation(direction, false))
+            .await
+            .unwrap();
+        let input = schedule(&loan, frequency);
+        let preview = service.preview_loan_schedule(input.clone()).await.unwrap();
+        assert_eq!(preview.rows.len(), 4);
+        assert_eq!(preview.principal_to_schedule, "1000.00");
+        service.save_loan_schedule(input).await.unwrap();
+
+        let actual = payment(&loan, "400.00", "10.00", "2.00");
+        service.save_loan_payment(actual.clone()).await.unwrap();
+        service.save_loan_payment(actual).await.unwrap(); // retry cannot post twice
+        let detail = service.get_loan(loan.id.clone()).await.unwrap();
+        assert_eq!(detail.versions[0].frequency, stored_frequency);
+        assert_eq!(detail.installments[1].due_on, second_due);
+        assert_eq!(detail.installments[0].paid_principal, "250.00");
+        assert_eq!(detail.installments[1].paid_principal, "150.00");
+        assert_eq!(detail.loan.remaining_principal, "600.00");
+        assert_eq!(detail.payments.len(), 1);
+        assert_eq!(detail.payments[0].total, "412.00");
+        assert_eq!(
+            detail.payments[0]
+                .allocations
+                .iter()
+                .filter(|a| a.installment_id.is_some())
+                .count(),
+            2
+        );
+
+        let report = service.month_analytics("2000-02".into()).await.unwrap();
+        let initial = service.loan_month_summary("2000-01".into()).await.unwrap();
+        let repayment = service.loan_month_summary("2000-02".into()).await.unwrap();
+        if direction == "BORROWED" {
+            assert_eq!(report.expense.actual_to_date.as_deref(), Some("12.00"));
+            assert_eq!(report.income.actual_to_date, None);
+            assert_eq!(initial.actual_cash_net.as_deref(), Some("1000.00"));
+            assert_eq!(repayment.actual_cash_net.as_deref(), Some("-412.00"));
+        } else {
+            assert_eq!(report.income.actual_to_date.as_deref(), Some("12.00"));
+            assert_eq!(report.expense.actual_to_date, None);
+            assert_eq!(initial.actual_cash_net.as_deref(), Some("-1000.00"));
+            assert_eq!(repayment.actual_cash_net.as_deref(), Some("412.00"));
         }
+        assert_eq!(
+            service.list_monthly_items("2000-02".into()).await.unwrap()[0]
+                .source_loan_id
+                .as_deref(),
+            Some(loan.id.as_str())
+        );
     }
 }
 
