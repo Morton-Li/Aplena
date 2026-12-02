@@ -32,13 +32,15 @@ function Location() {
   return <output aria-label="当前地址">{location.pathname}{location.search}</output>;
 }
 
-function setup({ existing = false, route = "/history", needsInitialization = false, historyMonths }: { existing?: boolean; route?: string; needsInitialization?: boolean; historyMonths?: MonthAnalytics[] } = {}) {
+function setup({ route = "/history", needsInitialization = false, historyMonths = [] }: { route?: string; needsInitialization?: boolean; historyMonths?: MonthAnalytics[] } = {}) {
   let items: MonthlyItem[] = [];
   let initialized = false;
   const entries: object[] = [];
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     switch (command) {
-      case "get_history_analytics": return { months: historyMonths ?? (existing ? [previous] : []) } as never;
+      case "get_history_summary": return { months: historyMonths } as never;
+      case "list_existing_months": return historyMonths.map((month) => month.month) as never;
+      case "get_month_analytics": return (historyMonths.find((month) => month.month === (args as { month: string }).month) ?? { ...previous, month: (args as { month: string }).month, total_item_count: 0 }) as never;
       case "get_startup_status": return { current_month: "2026-11", initialization: null, error: null } as never;
       case "get_loan_month_summary": return { has_loans: false } as never;
       case "list_exchange_rates": return [{ currency: "CNY", base_currency: "CNY", rate: "1.00000000", is_base_currency: true, source: "BASE_CURRENCY", observed_on: null, plan_reference_count: 0, updated_at: "" }] as never;
@@ -91,8 +93,9 @@ async function chooseHistoricalMonth(month = "2026-02") {
 }
 
 describe("historical month backfill", () => {
-  it.each([false, true])("chooses a missing past month from the normal UI and records an expense with existing history=%s", async (existing) => {
-    setup({ existing });
+  it("records the first historical expense from an empty archive", async () => {
+    setup();
+    expect(await screen.findByRole("heading", { name: "还没有可查看的月份" })).toBeInTheDocument();
     await chooseHistoricalMonth();
     await screen.findByRole("heading", { name: "2026 年 2 月" });
     expect(writes()).toHaveLength(0);
@@ -124,15 +127,10 @@ describe("historical month backfill", () => {
   });
 
   it("opens an existing month through the picker and retains its report adjustment link", async () => {
-    setup({ existing: true });
+    setup({ historyMonths: [previous] });
     expect(await screen.findByRole("link", { name: /查看 2026 年 1 月 详细报告/ })).toHaveAttribute("href", "/history/2026-01");
     await chooseHistoricalMonth("2026-01");
     expect(writes()).toHaveLength(0);
-  });
-
-  it("keeps the existing report adjustment path", async () => {
-    setup({ existing: true, route: "/history/2026-01" });
-    expect(await screen.findByRole("link", { name: "调整该月数据" })).toHaveAttribute("href", "/monthly?month=2026-01");
   });
 
   it("offers backfill directly from a missing report", async () => {

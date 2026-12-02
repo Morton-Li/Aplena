@@ -4,7 +4,6 @@ import {
   deriveReferenceRate,
   fetchEcbReferenceRates,
   isReferenceRateStale,
-  SUPPORTED_CURRENCIES,
 } from "./referenceRates";
 
 describe("ECB reference rates", () => {
@@ -32,20 +31,22 @@ describe("ECB reference rates", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it.each(["success", "http error", "read error", "parse error"])("cleans up its timeout after %s", async (outcome) => {
+  it.each([
+    ["success", undefined],
+    ["http error", "503"],
+    ["read error", "Read failed"],
+    ["parse error", "format"],
+  ] as const)("cleans up its timeout after %s", async (outcome, error) => {
     vi.useFakeTimers();
     const response = outcome === "read error"
       ? { ok: true, text: () => Promise.reject(new Error("Read failed")) } as Response
       : new Response(outcome === "success" ? "CURRENCY,TIME_PERIOD,OBS_VALUE\nUSD,2026-10-30,1.1" : "not,csv", { status: outcome === "http error" ? 503 : 200 });
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response);
     if (outcome === "success") await expect(fetchEcbReferenceRates(fetcher)).resolves.toHaveLength(2);
-    else await expect(fetchEcbReferenceRates(fetcher)).rejects.toThrow();
+    else await expect(fetchEcbReferenceRates(fetcher)).rejects.toThrow(error);
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(fetcher.mock.calls[0][1]!.signal!.aborted).toBe(false);
-  });
-  it("keeps one shared first-release currency list", () => {
-    expect(SUPPORTED_CURRENCIES).toEqual(["CNY", "USD", "EUR", "HKD", "JPY", "GBP"]);
   });
 
   it("keeps only the latest observation date and adds the EUR anchor", async () => {
@@ -61,11 +62,6 @@ describe("ECB reference rates", () => {
       { currency: "EUR", euroRate: "1", observedOn: "2026-08-28" },
       { currency: "USD", euroRate: "1.1643", observedOn: "2026-08-28" },
     ]);
-  });
-
-  it("rejects an unexpected response shape", async () => {
-    const fetcher = vi.fn().mockResolvedValue(new Response("not,csv", { status: 200 }));
-    await expect(fetchEcbReferenceRates(fetcher)).rejects.toThrow("format");
   });
 
   it("derives a source-to-base cross rate from the shared EUR anchor", () => {

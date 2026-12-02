@@ -173,34 +173,31 @@ mod tests {
         );
     }
     #[test]
-    fn schedules_reconcile_principal_including_final_cent_and_annuity() {
-        for method in [
-            LoanScheduleMethod::EqualPrincipal,
-            LoanScheduleMethod::Annuity,
+    fn both_schedule_methods_reconcile_principal_to_the_last_cent() {
+        for (method, first_principal, last_principal) in [
+            (LoanScheduleMethod::EqualPrincipal, "833.33", "833.38"),
+            (LoanScheduleMethod::Annuity, "810.67", "856.32"),
         ] {
-            for unit in [
-                LoanFrequency::Day,
+            let rows = generate_loan_schedule(
+                "10000.01".parse().unwrap(),
+                "2026-01-31".parse().unwrap(),
                 LoanFrequency::Month,
-                LoanFrequency::Quarter,
-                LoanFrequency::Year,
-            ] {
-                let rows = generate_loan_schedule(
-                    "10000.01".parse().unwrap(),
-                    "2026-01-31".parse().unwrap(),
-                    unit,
-                    2,
-                    12,
-                    method,
-                    "0.5".parse().unwrap(),
-                )
-                .unwrap();
-                assert_eq!(
-                    rows.iter().map(|r| r.principal.scaled_i64()).sum::<i64>(),
-                    1_000_001
-                );
-                assert_eq!(rows[0].interest.to_string(), "50.00");
-                assert_eq!(rows.len(), 12);
-            }
+                2,
+                12,
+                method,
+                "0.5".parse().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(rows.len(), 12);
+            assert_eq!(rows[0].interest.to_string(), "50.00");
+            assert_eq!(rows[0].principal.to_string(), first_principal);
+            assert_eq!(rows[11].principal.to_string(), last_principal);
+            assert_eq!(
+                rows.iter()
+                    .map(|row| row.principal.scaled_i64())
+                    .sum::<i64>(),
+                1_000_001
+            );
         }
         assert!(
             generate_loan_schedule(

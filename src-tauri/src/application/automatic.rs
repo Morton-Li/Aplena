@@ -14,7 +14,7 @@ use crate::infrastructure::{
 
 use super::{
     error::AppError,
-    service::{FinanceService, current_natural_date, timestamp},
+    service::{FinanceService, timestamp},
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -52,6 +52,9 @@ pub struct AutomaticOccurrenceDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AutomaticCheckDto {
+    pub checked_on: String,
+    pub changed_months: Vec<String>,
+    pub initialized_context: bool,
     pub current_month: String,
     pub created_count: u64,
     pub conflict_count: u64,
@@ -113,7 +116,7 @@ impl FinanceService {
         input: AutomaticPolicyInputDto,
     ) -> Result<AutomaticPolicyDto, AppError> {
         let _operation = self.operation_gate.write().await;
-        self.save_automatic_entry_policy_at_unlocked(input, current_natural_date()?)
+        self.save_automatic_entry_policy_at_unlocked(input, self.today()?)
             .await
     }
 
@@ -225,9 +228,14 @@ impl FinanceService {
 
     pub async fn check_automatic_entries(&self) -> Result<AutomaticCheckDto, AppError> {
         let _operation = self.operation_gate.write().await;
-        let today = current_natural_date()?;
-        self.ensure_current_month_context_at_unlocked(today).await?;
-        self.check_automatic_entries_at_unlocked(today).await
+        let today = self.today()?;
+        let initialized = self.ensure_current_month_context_at_unlocked(today).await?;
+        let mut result = self.check_automatic_entries_at_unlocked(today).await?;
+        result.initialized_context = initialized;
+        if initialized && result.changed_months.is_empty() {
+            result.changed_months.push(today.year_month().to_string());
+        }
+        Ok(result)
     }
 
     #[cfg(test)]
@@ -261,6 +269,13 @@ impl FinanceService {
         let mut connection = store.acquire().await.map_err(AppError::from)?;
         let occurrences = list_occurrences_on(&mut connection, Some(today.year_month())).await?;
         Ok(AutomaticCheckDto {
+            checked_on: today.to_string(),
+            changed_months: if created_count > 0 {
+                vec![today.year_month().to_string()]
+            } else {
+                Vec::new()
+            },
+            initialized_context: false,
             current_month: today.year_month().to_string(),
             created_count,
             conflict_count: occurrences
@@ -291,7 +306,7 @@ impl FinanceService {
         input: ResolveAutomaticEntryConflictInputDto,
     ) -> Result<AutomaticOccurrenceDto, AppError> {
         let _operation = self.operation_gate.write().await;
-        self.resolve_automatic_entry_conflict_at_unlocked(input, current_natural_date()?)
+        self.resolve_automatic_entry_conflict_at_unlocked(input, self.today()?)
             .await
     }
 

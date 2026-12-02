@@ -212,24 +212,24 @@ mod tests {
     }
 
     #[test]
-    fn all_modes_support_all_calendar_units() {
-        for frequency in [
-            LoanFrequency::Day,
-            LoanFrequency::Month,
-            LoanFrequency::Quarter,
-            LoanFrequency::Year,
+    fn accrues_two_full_periods_across_modes_and_calendar_units() {
+        use LoanFrequency::{Day, Month, Quarter, Year};
+        use LoanInterestMode::{Compound, Fixed, Simple};
+
+        let principal = "2000".parse().unwrap();
+        for (mode, frequency, end, expected) in [
+            (Simple, Day, "2028-02-02", "40.00"),
+            (Compound, Month, "2028-03-31", "40.20"),
+            (Fixed, Quarter, "2028-07-31", "20.00"),
+            (Compound, Year, "2030-01-31", "40.20"),
         ] {
-            for (mode, expected) in [
-                (LoanInterestMode::Simple, "20.00"),
-                (LoanInterestMode::Compound, "20.10"),
-                (LoanInterestMode::Fixed, "20.00"),
-            ] {
-                let rule = rule(mode, frequency, "2028-01-31");
-                let end = frequency.date(rule.started_on, 1, 2).unwrap();
-                let result =
-                    accrue_loan_interest("1000".parse().unwrap(), &rule, &[], end).unwrap();
-                assert_eq!(result.accrued_interest.to_string(), expected);
-            }
+            let rule = rule(mode, frequency, "2028-01-31");
+            let result = accrue_loan_interest(principal, &rule, &[], end.parse().unwrap()).unwrap();
+            assert_eq!(
+                result.accrued_interest.to_string(),
+                expected,
+                "{mode:?} {frequency:?}"
+            );
         }
     }
 

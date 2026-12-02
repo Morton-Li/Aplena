@@ -27,6 +27,9 @@ export interface AutomaticOccurrence {
 }
 
 export interface AutomaticEntryCheck {
+  checked_on?: string;
+  changed_months?: string[];
+  initialized_context?: boolean;
   current_month: string;
   created_count: number;
   conflict_count: number;

@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use chrono::{Datelike, Local, Utc};
+use chrono::Utc;
 use pfcm_domain::{
     ActualEntry, ActualEntryEffect, ActualEntryOrigin, Amount, CalendarDate, Category,
     CurrencyCode, ExchangeRate, MonthlyItem, PlanItem, ProjectionInput, RecognitionMode, Settings,
@@ -20,13 +20,14 @@ use crate::infrastructure::{
 };
 
 use super::{
-    analytics::build_month_analytics,
+    analytics::{build_month_analytics, build_month_summary},
+    clock::{FinanceClock, SystemClock},
     dto::{
         ActualEntryDto, ActualEntryInputDto, BudgetProjectionDto, DeleteManualMonthlyItemInputDto,
         DeletePlanItemDto, ExchangeRateDto, ExchangeRateUpsertDto, HistoryAnalyticsDto,
-        InitializeMonthDto, InitializeMonthInputDto, ManualMonthlyItemInputDto, MonthAnalyticsDto,
-        MonthInitializationStatusDto, MonthPreviewDto, MonthPreviewItemDto, MonthlyItemDto,
-        MonthlyNoteInputDto, PlanItemDto, PlanItemInputDto, RateOverrideDto,
+        HistorySummaryDto, InitializeMonthDto, InitializeMonthInputDto, ManualMonthlyItemInputDto,
+        MonthAnalyticsDto, MonthInitializationStatusDto, MonthPreviewDto, MonthPreviewItemDto,
+        MonthlyItemDto, MonthlyNoteInputDto, PlanItemDto, PlanItemInputDto, RateOverrideDto,
         ReferenceRateImportDto, SettingsDto, SettingsInputDto, StartupStatusDto,
         StopPlanItemRequestDto,
     },
@@ -41,6 +42,7 @@ enum InitializationTrigger {
 
 #[derive(Debug, Clone)]
 pub struct FinanceService {
+    clock: Arc<dyn FinanceClock>,
     pub(crate) store: Arc<RwLock<Store>>,
     pub(crate) operation_gate: Arc<RwLock<()>>,
     pub(crate) startup_status: Arc<RwLock<StartupStatusDto>>,
@@ -48,8 +50,13 @@ pub struct FinanceService {
 
 impl FinanceService {
     pub fn new(store: Store) -> Result<Self, AppError> {
-        let current_month = current_natural_month()?;
+        Self::with_clock(store, Arc::new(SystemClock))
+    }
+
+    pub(crate) fn with_clock(store: Store, clock: Arc<dyn FinanceClock>) -> Result<Self, AppError> {
+        let current_month = clock.today()?.year_month();
         Ok(Self {
+            clock,
             store: Arc::new(RwLock::new(store)),
             operation_gate: Arc::new(RwLock::new(())),
             startup_status: Arc::new(RwLock::new(StartupStatusDto {
@@ -58,6 +65,14 @@ impl FinanceService {
                 error: None,
             })),
         })
+    }
+
+    pub(crate) fn today(&self) -> Result<CalendarDate, AppError> {
+        self.clock.today()
+    }
+
+    pub(crate) fn current_month(&self) -> Result<YearMonth, AppError> {
+        Ok(self.today()?.year_month())
     }
 
     #[cfg(test)]
@@ -72,7 +87,7 @@ impl FinanceService {
     pub async fn initialize_on_startup(&self) {
         let _operation = self.operation_gate.write().await;
         let result: Result<(), AppError> = async {
-            let today = current_natural_date()?;
+            let today = self.today()?;
             self.ensure_current_month_context_at_unlocked(today).await?;
             self.check_automatic_entries_at_unlocked(today).await?;
             Ok(())
@@ -88,7 +103,7 @@ impl FinanceService {
 
     pub async fn startup_status(&self) -> StartupStatusDto {
         let mut status = self.startup_status.write().await;
-        if let Ok(current) = current_natural_month() {
+        if let Ok(current) = self.current_month() {
             let current = current.to_string();
             if status.current_month != current {
                 status.current_month = current;
@@ -102,7 +117,7 @@ impl FinanceService {
     pub(crate) async fn ensure_current_month_context_at_unlocked(
         &self,
         today: CalendarDate,
-    ) -> Result<(), AppError> {
+    ) -> Result<bool, AppError> {
         let month = today.year_month();
         {
             let status = self.startup_status.read().await;
@@ -110,7 +125,7 @@ impl FinanceService {
                 && status.initialization.is_some()
                 && status.error.is_none()
             {
-                return Ok(());
+                return Ok(false);
             }
         }
 
@@ -147,15 +162,16 @@ impl FinanceService {
         match normal_initialization {
             Ok(mut initialization) => {
                 initialization.created_count += special_count;
+                let changed = initialization.created_count > 0;
                 status.initialization = Some(initialization);
                 status.error = None;
-                Ok(())
+                Ok(changed)
             }
             Err(error) => {
                 status.initialization = None;
                 status.error = Some(error.clone());
                 if error.error_code == "MISSING_EXCHANGE_RATE" {
-                    Ok(())
+                    Ok(special_count > 0)
                 } else {
                     Err(error)
                 }
@@ -213,7 +229,7 @@ impl FinanceService {
         {
             self.current_store()
                 .await
-                .update_settings(&settings, &timestamp, current_natural_date()?)
+                .update_settings(&settings, &timestamp, self.today()?)
                 .await
         } else {
             self.current_store()
@@ -260,12 +276,7 @@ impl FinanceService {
                 .map_err(|error| AppError::from_domain(error, Some("rate")))?;
         self.current_store()
             .await
-            .upsert_exchange_rate(
-                &exchange_rate,
-                "MANUAL",
-                Some(current_natural_date()?),
-                &timestamp(),
-            )
+            .upsert_exchange_rate(&exchange_rate, "MANUAL", Some(self.today()?), &timestamp())
             .await
             .map_err(AppError::from)?;
         self.list_exchange_rates_unlocked().await
@@ -421,7 +432,7 @@ impl FinanceService {
         self.require_settings().await?;
         let plan_item = parse_plan_item(input, true)?;
         self.require_currency_rate(plan_item.currency()).await?;
-        self.update_plan_and_automatic_policy_at_unlocked(&plan_item, current_natural_date()?)
+        self.update_plan_and_automatic_policy_at_unlocked(&plan_item, self.today()?)
             .await
             .map(plan_item_dto)
     }
@@ -453,7 +464,7 @@ impl FinanceService {
             value.note().map(str::to_owned),
         )
         .map_err(|error| AppError::from_domain(error, Some("endMonth")))?;
-        self.update_plan_and_automatic_policy_at_unlocked(&stopped, current_natural_date()?)
+        self.update_plan_and_automatic_policy_at_unlocked(&stopped, self.today()?)
             .await
             .map(plan_item_dto)
     }
@@ -703,40 +714,72 @@ impl FinanceService {
         ))
     }
 
+    async fn history_items(
+        &self,
+    ) -> Result<std::collections::BTreeMap<YearMonth, Vec<MonthlyItem>>, AppError> {
+        let store = self.current_store().await;
+        let mut tx = store
+            .pool()
+            .begin()
+            .await
+            .map_err(crate::infrastructure::StoreError::from)?;
+        let mut months = std::collections::BTreeMap::new();
+        for month in Store::list_existing_months_on(&mut tx)
+            .await
+            .map_err(AppError::from)?
+        {
+            months.insert(month, Vec::new());
+        }
+        for item in Store::list_history_monthly_items_on(&mut tx)
+            .await
+            .map_err(AppError::from)?
+        {
+            months
+                .entry(item.value.month())
+                .or_default()
+                .push(item.value);
+        }
+        tx.commit()
+            .await
+            .map_err(crate::infrastructure::StoreError::from)?;
+        Ok(months)
+    }
+
     pub async fn history_analytics(&self) -> Result<HistoryAnalyticsDto, AppError> {
         let _operation = self.operation_gate.read().await;
         let settings = self.require_settings().await?;
-        let mut months = self
-            .current_store()
-            .await
-            .list_existing_months()
-            .await
-            .map_err(AppError::from)?;
-        months.sort_unstable();
-        let mut analytics = Vec::with_capacity(months.len());
-        for month in months {
-            let items = self
-                .current_store()
-                .await
-                .list_monthly_items(month)
-                .await
-                .map_err(AppError::from)?
-                .into_iter()
-                .map(|stored| stored.value)
-                .collect::<Vec<_>>();
-            analytics.push(build_month_analytics(
-                month,
-                settings.value.base_currency().as_str(),
-                &items,
-            ));
-        }
-        Ok(HistoryAnalyticsDto { months: analytics })
+        let months = self
+            .history_items()
+            .await?
+            .into_iter()
+            .map(|(month, items)| {
+                build_month_analytics(month, settings.value.base_currency().as_str(), &items)
+            })
+            .collect();
+        Ok(HistoryAnalyticsDto { months })
+    }
+
+    pub async fn history_summary(&self) -> Result<HistorySummaryDto, AppError> {
+        let _operation = self.operation_gate.read().await;
+        let settings = self.require_settings().await?;
+        let months = self
+            .history_items()
+            .await?
+            .into_iter()
+            .map(|(month, items)| {
+                build_month_summary(month, settings.value.base_currency().as_str(), &items)
+            })
+            .collect();
+        Ok(HistorySummaryDto { months })
     }
 
     pub async fn budget_projection(&self) -> Result<BudgetProjectionDto, AppError> {
         let _operation = self.operation_gate.read().await;
         let settings = self.require_settings().await?;
-        let target_month = next_natural_month()?;
+        let target_month = self
+            .current_month()?
+            .next_month()
+            .map_err(|e| AppError::from_domain(e, None))?;
         let plans = self
             .current_store()
             .await
@@ -872,6 +915,7 @@ impl FinanceService {
     ) -> Result<MonthPreviewDto, AppError> {
         let _operation = self.operation_gate.read().await;
         let month = parse_month(&input.month, "month")?;
+        let current = self.current_month()?;
         let settings = self.require_settings().await?;
         let overrides = parse_rate_overrides(input.rate_overrides, settings.value.base_currency())?;
         let existing = self
@@ -962,14 +1006,14 @@ impl FinanceService {
 
         Ok(MonthPreviewDto {
             month: month.to_string(),
-            direction: month_direction(month)?.to_owned(),
-            requires_confirmation: month != current_natural_month()?,
+            direction: month_direction(month, current).to_owned(),
+            requires_confirmation: month != current,
             existing_count: u64::try_from(existing_ids.len() + special_existing_count)
                 .unwrap_or(u64::MAX),
             candidate_count,
             excluded_count,
             missing_currencies: missing_currencies.into_iter().collect(),
-            warnings: initialization_warnings(month)?,
+            warnings: initialization_warnings_at(month, current),
             items,
         })
     }
@@ -980,7 +1024,8 @@ impl FinanceService {
     ) -> Result<InitializeMonthDto, AppError> {
         let _operation = self.operation_gate.write().await;
         let month = parse_month(&input.month, "month")?;
-        if month != current_natural_month()? && !input.confirmed {
+        let current = self.current_month()?;
+        if month != current && !input.confirmed {
             return Err(AppError::business(
                 "MONTH_INITIALIZATION_CONFIRMATION_REQUIRED",
                 "error.month_initialization_confirmation_required",
@@ -988,11 +1033,16 @@ impl FinanceService {
             .with_param("month", month.to_string()));
         }
         let mut initialization = self
-            .ensure_month_initialized(month, InitializationTrigger::Explicit, input.rate_overrides)
+            .ensure_month_initialized_at_unlocked(
+                month,
+                current,
+                InitializationTrigger::Explicit,
+                input.rate_overrides,
+            )
             .await?
             .ok_or_else(|| AppError::business("SETUP_REQUIRED", "error.setup_required"))?;
         initialization.created_count += self.initialize_special_month_unlocked(month).await?;
-        if month == current_natural_month()? {
+        if month == current {
             let mut status = self.startup_status.write().await;
             status.current_month = month.to_string();
             status.initialization = Some(initialization.clone());
@@ -1049,17 +1099,6 @@ impl FinanceService {
         Store::get_exchange_rate_on(&mut connection, source, base)
             .await
             .map_err(AppError::from)
-    }
-
-    async fn ensure_month_initialized(
-        &self,
-        month: YearMonth,
-        trigger: InitializationTrigger,
-        rate_overrides: Vec<RateOverrideDto>,
-    ) -> Result<Option<InitializeMonthDto>, AppError> {
-        let current = current_natural_month()?;
-        self.ensure_month_initialized_at_unlocked(month, current, trigger, rate_overrides)
-            .await
     }
 
     async fn ensure_month_initialized_at_unlocked(
@@ -1333,37 +1372,19 @@ pub(crate) fn parse_uuid(value: &str, field: &str) -> Result<Uuid, AppError> {
         .map_err(|_| AppError::validation("INVALID_UUID", field, "error.invalid_uuid"))
 }
 
-pub(crate) fn current_natural_month() -> Result<YearMonth, AppError> {
-    let now = Local::now();
-    YearMonth::new(now.year(), u8::try_from(now.month()).unwrap_or_default())
-        .map_err(|error| AppError::from_domain(error, None))
-}
-
+#[cfg(test)]
 pub(crate) fn current_natural_date() -> Result<CalendarDate, AppError> {
-    let now = Local::now();
-    CalendarDate::new(now.year(), now.month(), now.day())
-        .map_err(|error| AppError::from_domain(error, None))
+    SystemClock.today()
 }
 
-pub(crate) fn next_natural_month() -> Result<YearMonth, AppError> {
-    current_natural_month()?
-        .next_month()
-        .map_err(|error| AppError::from_domain(error, None))
-}
-
-fn month_direction(month: YearMonth) -> Result<&'static str, AppError> {
-    let current = current_natural_month()?;
-    Ok(if month < current {
+fn month_direction(month: YearMonth, current: YearMonth) -> &'static str {
+    if month < current {
         "HISTORICAL"
     } else if month > current {
         "FUTURE"
     } else {
         "CURRENT"
-    })
-}
-
-fn initialization_warnings(month: YearMonth) -> Result<Vec<String>, AppError> {
-    Ok(initialization_warnings_at(month, current_natural_month()?))
+    }
 }
 
 fn initialization_warnings_at(month: YearMonth, current: YearMonth) -> Vec<String> {

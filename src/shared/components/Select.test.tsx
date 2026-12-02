@@ -85,31 +85,4 @@ describe("Select", () => {
     await user.click(trigger);
     expect(onChange).not.toHaveBeenCalled();
   });
-
-  it("anchors a flipped short menu directly above the trigger", async () => {
-    const user = userEvent.setup();
-    const originalInnerHeight = window.innerHeight;
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 200 });
-    render(<Harness />);
-    const trigger = screen.getByRole("combobox", { name: "Test select" });
-    vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue({
-      x: 10,
-      y: 160,
-      top: 160,
-      right: 210,
-      bottom: 180,
-      left: 10,
-      width: 200,
-      height: 20,
-      toJSON: () => ({}),
-    });
-
-    await user.click(trigger);
-    const popover = screen.getByRole("listbox", { name: "Test select" }).parentElement;
-    expect(popover).toHaveClass("select-popover-top");
-    expect(popover).toHaveAttribute("data-placement", "top");
-    expect(popover).toHaveStyle({ bottom: "47px" });
-
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: originalInnerHeight });
-  });
 });

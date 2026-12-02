@@ -12,7 +12,7 @@ export function LoanActivityTable({ detail, onEdit, onDelete }: {
     ...detail.payments.map((record) => ({ kind: "payment" as const, record })),
   ].sort((left, right) => right.record.occurred_on.localeCompare(left.record.occurred_on)
     || right.record.updated_at.localeCompare(left.record.updated_at) || left.record.id.localeCompare(right.record.id));
-  if (activities.length === 0) return <p className="special-empty-copy">{borrowed ? "还没有借入或偿还记录。" : "还没有借出或归还记录。"}</p>;
+  if (activities.length === 0) return <p className="loan-empty-copy">{borrowed ? "还没有借入或偿还记录。" : "还没有借出或归还记录。"}</p>;
   const currency = detail.loan.currency;
   return <div className="table-scroll loan-table-scroll"><table className="data-table">
     <caption className="sr-only">{borrowed ? "借入与偿还记录" : "借出与归还记录"}</caption>
@@ -27,7 +27,7 @@ export function LoanActivityTable({ detail, onEdit, onDelete }: {
         <td>{activity.kind === "payment" ? formatMoney(activity.record.interest, currency) : "—"}</td>
         <td>{activity.kind === "payment" ? formatMoney(activity.record.fees, currency) : "—"}</td>
         <td>{formatMoney(activity.kind === "payment" ? activity.record.total : record.principal, currency)}</td>
-        <td><div className="special-actions">
+        <td><div className="loan-actions">
           <button className="text-button" onClick={() => onEdit(activity)} type="button">编辑</button>
           <button className="text-button danger-text" onClick={() => onDelete(activity)} type="button">删除</button>
         </div></td>

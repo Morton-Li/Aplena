@@ -2,9 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
-import { getHistoryAnalytics, queryKeys, type MonthAnalytics } from "../../shared/api/finance";
+import { getHistorySummary, getMonthAnalytics, listExistingMonths, queryKeys, type MonthSummary } from "../../shared/api/finance";
 import { EmptyState } from "../../shared/components/EmptyState";
-import { describeError } from "../../shared/formatting/errors";
+import { QueryErrorState } from "../../shared/components/QueryState";
 import { formatMoney, formatPercent, isValidMonth, monthLabel } from "../../shared/formatting/finance";
 import { HistoricalMonthEntry } from "./HistoricalMonthEntry";
 import { MonthReportDetail } from "./MonthReportDetail";
@@ -17,24 +17,28 @@ import {
 
 export function HistoryPage() {
   const { month, year } = useParams<{ month?: string; year?: string }>();
+  if (month) return <MonthReportPage requestedMonth={month} />;
+  return <HistorySummaryPage year={year} />;
+}
+
+function HistorySummaryPage({ year }: { year?: string }) {
   const historyQuery = useQuery({
-    queryKey: queryKeys.historyAnalytics,
-    queryFn: () => getHistoryAnalytics(),
+    queryKey: queryKeys.historySummary,
+    queryFn: () => getHistorySummary(),
   });
 
   if (historyQuery.isPending) return <section className="state-card">正在重算历史序列…</section>;
-  if (historyQuery.isError) return <section className="state-card"><span role="alert">{describeError(historyQuery.error)}</span></section>;
+  if (historyQuery.isError) return <QueryErrorState error={historyQuery.error} onRetry={() => void historyQuery.refetch()} />;
 
   const months = historyQuery.data.months;
   if (year) return <YearReportPage requestedYear={year} months={months} />;
-  if (month) return <MonthReportPage requestedMonth={month} months={months} />;
   if (months.length === 0) {
     return <EmptyState eyebrow="历史报表" title="还没有可查看的月份" description="录入第一个月份的实际数据后，月度详细报告会自动出现在这里；只有进入明确的调整操作才会修改数据。" action={<div className="empty-actions"><Link className="button button-primary" to="/monthly">录入本月实际</Link><HistoricalMonthEntry /></div>} />;
   }
   return <HistoryIndex months={months} />;
 }
 
-function HistoryIndex({ months }: { months: MonthAnalytics[] }) {
+function HistoryIndex({ months }: { months: MonthSummary[] }) {
   const groups = useMemo(() => groupHistoryByYear(months), [months]);
   const [expandedYears, setExpandedYears] = useState<Set<string>>(
     () => new Set(defaultExpandedHistoryYears(groups)),
@@ -120,7 +124,7 @@ function YearMetric({ label, value }: { label: string; value: string }) {
   return <div><dt>{label}</dt><dd>{value}</dd></div>;
 }
 
-function YearReportPage({ requestedYear, months }: { requestedYear: string; months: MonthAnalytics[] }) {
+function YearReportPage({ requestedYear, months }: { requestedYear: string; months: MonthSummary[] }) {
   const groups = groupHistoryByYear(months);
   const index = groups.findIndex((group) => group.year === requestedYear);
   const selected = groups[index];
@@ -142,7 +146,7 @@ function YearReportPage({ requestedYear, months }: { requestedYear: string; mont
   </>;
 }
 
-function HistoryMonthRow({ analytics }: { analytics: MonthAnalytics }) {
+function HistoryMonthRow({ analytics }: { analytics: MonthSummary }) {
   const reportPath = `/history/${analytics.month}`;
   return (
     <tr>
@@ -157,14 +161,24 @@ function HistoryMonthRow({ analytics }: { analytics: MonthAnalytics }) {
   );
 }
 
-function MonthReportPage({ requestedMonth, months }: { requestedMonth: string; months: MonthAnalytics[] }) {
-  const selectedIndex = months.findIndex((item) => item.month === requestedMonth);
-  const selected = selectedIndex >= 0 ? months[selectedIndex] : null;
-  if (!selected || !isValidMonth(requestedMonth)) {
+function MonthReportPage({ requestedMonth }: { requestedMonth: string }) {
+  const valid = isValidMonth(requestedMonth);
+  const report = useQuery({ queryKey: queryKeys.monthAnalytics(requestedMonth), queryFn: () => getMonthAnalytics(requestedMonth), enabled: valid });
+  const index = useQuery({ queryKey: queryKeys.existingMonths, queryFn: () => listExistingMonths(), enabled: valid });
+  if (valid && report.isPending) return <section className="state-card">正在读取月度报告…</section>;
+  if (report.isError) return <QueryErrorState error={report.error} onRetry={() => void report.refetch()} />;
+  const selected = report.data;
+  // Loan-only cash months are real months even when there are no income/expense containers.
+  const exists = selected && (selected.total_item_count > 0 || index.data?.includes(requestedMonth));
+  if (valid && selected && !selected.total_item_count && index.isPending) return <section className="state-card">正在读取月份索引…</section>;
+  if (valid && selected && !selected.total_item_count && index.isError) return <QueryErrorState error={index.error} onRetry={() => void index.refetch()} />;
+  if (!valid || !selected || !exists) {
     return <EmptyState eyebrow="历史报表" title="没有找到这个月份" description="该月份没有可用的月度快照或实际条目。历史浏览不会自动创建缺失数据。" action={<div className="empty-actions"><HistoricalMonthEntry month={requestedMonth} /><Link className="button button-secondary" to="/history">返回历史报表</Link></div>} />;
   }
-  const previous = months[selectedIndex - 1];
-  const next = months[selectedIndex + 1];
+  const months = [...(index.data ?? [])].sort();
+  const selectedIndex = months.indexOf(requestedMonth);
+  const previous = selectedIndex > 0 ? months[selectedIndex - 1] : undefined;
+  const next = selectedIndex >= 0 ? months[selectedIndex + 1] : undefined;
   return (
     <>
       <header className="page-header history-report-header">
@@ -181,9 +195,10 @@ function MonthReportPage({ requestedMonth, months }: { requestedMonth: string; m
         </div>
       </header>
       {(previous || next) && <nav className="month-report-navigation" aria-label="相邻月份">
-        {previous ? <Link to={`/history/${previous.month}`}>← {monthLabel(previous.month)}</Link> : <span />}
-        {next ? <Link to={`/history/${next.month}`}>{monthLabel(next.month)} →</Link> : <span />}
+        {previous ? <Link to={`/history/${previous}`}>← {monthLabel(previous)}</Link> : <span />}
+        {next ? <Link to={`/history/${next}`}>{monthLabel(next)} →</Link> : <span />}
       </nav>}
+      {index.isError && <QueryErrorState title="相邻月份暂不可用" error={index.error} onRetry={() => void index.refetch()} />}
       <MonthReportDetail analytics={selected} />
     </>
   );

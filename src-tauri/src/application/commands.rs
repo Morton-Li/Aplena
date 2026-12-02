@@ -19,9 +19,9 @@ use super::{
         ActualEntryDto, ActualEntryInputDto, BudgetProjectionDto, BudgetProjectionRequestDto,
         DeleteManualMonthlyItemInputDto, DeletePlanItemDto, DomainContractDto, EnumOptionDto,
         ExchangeRateDto, ExchangeRateInputDto, ExchangeRateUpsertDto, HistoryAnalyticsDto,
-        InitializeMonthDto, InitializeMonthInputDto, ManualMonthlyItemInputDto, MonthAnalyticsDto,
-        MonthInitializationStatusDto, MonthPreviewDto, MonthlyItemDto, MonthlyNoteInputDto,
-        PlanItemDto, PlanItemInputDto, PlanPreviewDto, PlanPreviewRequestDto,
+        HistorySummaryDto, InitializeMonthDto, InitializeMonthInputDto, ManualMonthlyItemInputDto,
+        MonthAnalyticsDto, MonthInitializationStatusDto, MonthPreviewDto, MonthlyItemDto,
+        MonthlyNoteInputDto, PlanItemDto, PlanItemInputDto, PlanPreviewDto, PlanPreviewRequestDto,
         ReferenceRateImportDto, SettingsDto, SettingsInputDto, StartupStatusDto,
         StopPlanItemRequestDto,
     },
@@ -334,6 +334,13 @@ pub async fn get_history_analytics(
     service: State<'_, FinanceService>,
 ) -> Result<HistoryAnalyticsDto, AppError> {
     service.history_analytics().await
+}
+
+#[tauri::command]
+pub async fn get_history_summary(
+    service: State<'_, FinanceService>,
+) -> Result<HistorySummaryDto, AppError> {
+    service.history_summary().await
 }
 
 #[tauri::command]

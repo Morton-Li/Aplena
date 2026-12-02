@@ -1,6 +1,7 @@
 import { useState } from "react";
 
-import { describeError } from "../../shared/formatting/errors";
+import { describeError, isAppError } from "../../shared/formatting/errors";
+import { DiagnosticDetails } from "../../shared/components/DiagnosticDetails";
 import type { SoftwareUpdateLastCheck } from "../../shared/api/softwareUpdates";
 import { useSoftwareUpdate } from "./SoftwareUpdateContext";
 
@@ -18,6 +19,7 @@ export function SoftwareUpdateCard() {
     cancel,
     restart,
     clearActionError,
+    retryInitialization,
   } = useSoftwareUpdate();
   const [confirmInstall, setConfirmInstall] = useState(false);
   const phase = status?.phase ?? "IDLE";
@@ -137,7 +139,11 @@ export function SoftwareUpdateCard() {
           当前构建未嵌入生产 updater 公钥，因此不会安装下载包。正式发行前必须配置独立更新签名密钥。
         </div>
       )}
-      {actionError !== null && <div className="inline-error" role="alert">{describeError(actionError)}</div>}
+      {actionError !== null && <div className="inline-error" role="alert">{isAppError(actionError) ? describeError(actionError) : "软件更新服务暂不可用，请重试。"}</div>}
+      {(!preferences || !status) && !loading && (
+        <button className="button button-secondary" onClick={retryInitialization} type="button">重试读取更新设置</button>
+      )}
+      {isAppError(actionError) && actionError.diagnostic && <DiagnosticDetails diagnostic={actionError.diagnostic} />}
     </section>
   );
 }

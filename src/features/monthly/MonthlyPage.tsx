@@ -32,6 +32,7 @@ import { currencyName, formatEntryRateSource, formatExchangeRate, formatMoney, i
 import { Dialog } from "../../shared/components/Dialog";
 import { EmptyState } from "../../shared/components/EmptyState";
 import { Select } from "../../shared/components/Select";
+import { QueryErrorState } from "../../shared/components/QueryState";
 import { AutomaticEntryNotices } from "../automatic/AutomaticEntryNotices";
 import { refreshFinancialQueries } from "../automatic/refreshFinancialQueries";
 import { MonthlyDetailDrawer } from "./MonthlyDetailDrawer";
@@ -113,6 +114,9 @@ export function MonthlyPage() {
 
       <AutomaticEntryNotices month={month} currentMonth={currentMonth} />
 
+      {ratesQuery.isError && <QueryErrorState error={ratesQuery.error} title="汇率暂时无法读取" retrying={ratesQuery.isFetching} onRetry={() => void ratesQuery.refetch()} />}
+      {(initializing || entryDialog) && !ratesQuery.data && ratesQuery.isPending && <p className="state-card" role="status">正在读取录入所需的汇率…</p>}
+
       {previewQuery.data && (previewQuery.data.candidate_count > 0 || previewQuery.data.missing_currencies.length > 0) && (
         <MonthContext
           preview={previewQuery.data}
@@ -121,7 +125,7 @@ export function MonthlyPage() {
         />
       )}
       {(itemsQuery.isError || previewQuery.isError) && (
-        <section className="state-card"><span role="alert">{describeError(itemsQuery.error ?? previewQuery.error)}</span></section>
+        <QueryErrorState error={itemsQuery.error ?? previewQuery.error} retrying={itemsQuery.isFetching || previewQuery.isFetching} onRetry={() => void Promise.all([itemsQuery.refetch(), previewQuery.refetch()])} />
       )}
       {(itemsQuery.isPending || previewQuery.isPending) && <section className="state-card">正在读取这个月份的快照…</section>}
 
@@ -246,16 +250,18 @@ function TemporaryCategoryDialog({ month, onClose, onCreated }: {
     className="temporary-category-dialog"
     eyebrow="本月非预算类目"
     title="添加临时类目"
-    onClose={onClose}
+    onClose={() => { if (!mutation.isPending) onClose(); }}
     footer={<>
-      <button className="button button-quiet" type="button" onClick={onClose}>取消</button>
+      <button className="button button-quiet" disabled={mutation.isPending} type="button" onClick={onClose}>取消</button>
       <button className="button button-primary" disabled={mutation.isPending || !name.trim() || !category} type="button" onClick={() => mutation.mutate()}>{mutation.isPending ? "创建中…" : "创建临时类目"}</button>
     </>}
   >
     <p className="dialog-intro">临时类目只属于 {month}，不进入周期预算；创建后可在项目详情中添加实际条目，也可连同其条目一起删除。</p>
+    <fieldset className="form-fields" disabled={mutation.isPending}>
     <label>类目名称<input autoFocus data-dialog-initial-focus placeholder="例如：临时维修、一次性奖金" value={name} onChange={(event) => setName(event.target.value)} /></label>
     <label>财务类别<Select ariaLabel="财务类别" value={category} onChange={setCategory} options={(contractQuery.data?.categories ?? []).map((option) => ({ value: option.code, label: option.label, description: flowForCategory(option.code) === "INCOME" ? "收入" : "支出" }))} /></label>
     <label>备注（可选）<textarea rows={3} value={note} onChange={(event) => setNote(event.target.value)} /></label>
+    </fieldset>
     {mutation.isError && <div className="inline-error" role="alert">{describeError(mutation.error)}</div>}
   </Dialog>;
 }
@@ -347,6 +353,7 @@ function EntryDialog({ rates, item, existing, onClose, onSaved }: { rates: Excha
     onClose={() => { if (!savingEntry.current) onClose(); }}
     footer={<><button className="button button-quiet" disabled={mutation.isPending} type="button" onClick={() => { if (!savingEntry.current) onClose(); }}>取消</button><button className="button button-primary" disabled={mutation.isPending} type="button" onClick={saveEntry}>{mutation.isPending ? "保存中…" : "保存条目"}</button></>}
   >
+    <fieldset className="form-fields" disabled={mutation.isPending}>
     <div className="entry-detail-grid">
       <label>日期<input type="date" min={`${month}-01`} max={`${month}-${new Date(Number(month.slice(0,4)), Number(month.slice(5,7)), 0).getDate()}`} value={occurredOn} onChange={(event) => setOccurredOn(event.target.value)} /></label>
       <label>类型<Select ariaLabel="类型" value={effect} onChange={(value) => setEffect(value as "INCREASE" | "DECREASE")} options={[{ value: "INCREASE", label: increaseLabel }, { value: "DECREASE", label: decreaseLabel }]} /></label>
@@ -377,6 +384,7 @@ function EntryDialog({ rates, item, existing, onClose, onSaved }: { rates: Excha
     )}
     <label>备注（可选）<textarea rows={2} value={note} onChange={(event) => setNote(event.target.value)} /></label>
     {(item.item_origin === "SPECIAL_PROJECT" || existing?.detail_group) && <label>明细分组（可选）<input value={detailGroup} onChange={(event) => setDetailGroup(event.target.value)} placeholder="例如：交通、住宿、材料" /></label>}
+    </fieldset>
     {mutation.isError && <div className="inline-error" role="alert">{describeError(mutation.error)}</div>}
   </Dialog>;
 }
@@ -433,8 +441,8 @@ function InitializationDialog({
         className="initialization-dialog"
         eyebrow={preview.direction === "HISTORICAL" ? "历史补录" : "月度预算"}
         title={hasItems ? `补齐 ${month} 规则` : `初始化 ${month}`}
-        onClose={onClose}
-        footer={<><button className="button button-quiet" type="button" onClick={onClose}>取消</button><button className="button button-primary" disabled={!understood || mutation.isPending || preview.missing_currencies.some((currency) => !overrides[currency]?.trim())} type="button" onClick={() => mutation.mutate()}>{mutation.isPending ? (hasItems ? "补齐中…" : "初始化中…") : (hasItems ? "确认补齐规则" : "确认创建月度快照")}</button></>}
+        onClose={() => { if (!mutation.isPending) onClose(); }}
+        footer={<><button className="button button-quiet" disabled={mutation.isPending} type="button" onClick={onClose}>取消</button><button className="button button-primary" disabled={!understood || mutation.isPending || preview.missing_currencies.some((currency) => !overrides[currency]?.trim())} type="button" onClick={() => mutation.mutate()}>{mutation.isPending ? (hasItems ? "补齐中…" : "初始化中…") : (hasItems ? "确认补齐规则" : "确认创建月度快照")}</button></>}
       >
         <p className="dialog-intro">{hasItems ? "只补充尚未加入该月的预算，已有计划金额和实际记录均会保留。" : "将适用于该月的预算加入月度执行，之后即可记录实际收支。"}</p>
         <div className="notice notice-warning">
@@ -442,6 +450,7 @@ function InitializationDialog({
             ? "当前汇率不一定代表当时汇率。你可以为本次补录临时覆盖汇率；覆盖值不会保存到汇率设置。"
             : "加入该月后，计划金额不再随预算规则或汇率变化。"}
         </div>
+        <fieldset className="form-fields" disabled={mutation.isPending}>
         {rates.filter((rate) => !rate.is_base_currency).length > 0 && (
           <details>
             <summary>本次临时汇率覆盖（可选）</summary>
@@ -456,6 +465,7 @@ function InitializationDialog({
           <label key={currency}>{currency} 临时汇率（必填）<input inputMode="decimal" value={overrides[currency] ?? ""} onChange={(event) => setOverrides((current) => ({ ...current, [currency]: event.target.value }))} /></label>
         ))}
         <label className="check-row"><input type="checkbox" checked={understood} onChange={(event) => setUnderstood(event.target.checked)} /><span>{hasItems ? "确认补充缺少的预算，保留已有计划和实际记录。" : "确认将预算加入该月，加入后计划金额保持不变。"}</span></label>
+        </fieldset>
         {mutation.isError && <div className="inline-error" role="alert">{describeError(mutation.error)}</div>}
         {mutation.isSuccess && <div className="inline-success" role="status">{hasItems ? "规则已补齐。" : "月份已初始化。"}</div>}
       </Dialog>

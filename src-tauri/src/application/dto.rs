@@ -275,6 +275,46 @@ pub struct ProjectBreakdownDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MonthSummaryDto {
+    pub month: String,
+    pub currency: String,
+    pub total_item_count: u64,
+    pub planned_item_count: u64,
+    pub income: AmountComparisonDto,
+    pub expense: AmountComparisonDto,
+    pub net_balance: AmountComparisonDto,
+    pub planned_savings_rate_percent: Option<String>,
+    pub actual_savings_rate_percent: Option<String>,
+    pub savings_rate_percentage_point_variance: Option<String>,
+    pub savings_rate_plan_completion_percent: Option<String>,
+    pub categories: Vec<CategoryBreakdownDto>,
+}
+
+impl From<MonthAnalyticsDto> for MonthSummaryDto {
+    fn from(report: MonthAnalyticsDto) -> Self {
+        Self {
+            month: report.month,
+            currency: report.currency,
+            total_item_count: report.total_item_count,
+            planned_item_count: report.planned_item_count,
+            income: report.income,
+            expense: report.expense,
+            net_balance: report.net_balance,
+            planned_savings_rate_percent: report.planned_savings_rate_percent,
+            actual_savings_rate_percent: report.actual_savings_rate_percent,
+            savings_rate_percentage_point_variance: report.savings_rate_percentage_point_variance,
+            savings_rate_plan_completion_percent: report.savings_rate_plan_completion_percent,
+            categories: report.categories,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HistorySummaryDto {
+    pub months: Vec<MonthSummaryDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MonthAnalyticsDto {
     pub month: String,
     pub currency: String,

@@ -1,0 +1,237 @@
+/* dashboard workspace */
+
+.variance-badge {
+  padding: 5px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 750;
+}
+
+.variance-unknown,
+.variance-on_plan {
+  color: #64748b;
+  background: #e5e8e3;
+}
+
+.variance-favorable {
+  color: #2f6545;
+  background: #dceddc;
+}
+
+.variance-unfavorable {
+  color: #8a443b;
+  background: #f1ddda;
+}
+
+.variance-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.variance-list article {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 0;
+  border-bottom: 1px solid rgb(42 67 55 / 9%);
+}
+
+.variance-list article div,
+.variance-list article strong,
+.variance-list article small {
+  display: block;
+}
+
+.variance-list article small {
+  margin-top: 4px;
+  color: #64748b;
+  font-size: 11px;
+}
+
+.variance-value {
+  min-width: 0;
+  max-width: 58%;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.variance-favorable strong {
+  color: var(--success);
+}
+
+.variance-unfavorable strong {
+  color: var(--danger);
+}
+
+.dashboard-loading {
+  display: grid;
+  gap: 16px;
+}
+
+.dashboard-header {
+  align-items: center;
+}
+
+.dashboard-page .page-header {
+  margin-bottom: 10px;
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: 1.35fr repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.kpi-card {
+  min-width: 0;
+  padding: 13px 14px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  box-shadow: var(--shadow-card);
+}
+
+.kpi-card-primary {
+  border-top: 3px solid #2563eb;
+  padding-top: 11px;
+}
+
+.kpi-card > span,
+.kpi-card small {
+  display: block;
+  color: #64748b;
+  font-size: 10px;
+}
+
+.kpi-card > span {
+  font-weight: 650;
+}
+
+.kpi-card > strong {
+  display: block;
+  min-width: 0;
+  margin: 6px 0 4px;
+  color: #111827;
+  font-size: clamp(20px, 2vw, 27px);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums lining-nums;
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+}
+
+.kpi-card:not(.kpi-card-primary) > strong {
+  font-size: clamp(18px, 1.55vw, 23px);
+}
+
+.kpi-card > p {
+  min-height: 14px;
+  margin: 7px 0 0;
+  padding-top: 6px;
+  color: #64748b;
+  border-top: 1px solid #edf0f4;
+  font-size: 10px;
+}
+
+.dashboard-chart-section {
+  display: grid;
+  gap: 10px;
+}
+
+.dashboard-chart-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  align-items: stretch;
+}
+
+.dashboard-chart-grid-primary {
+  grid-template-columns: minmax(0, 1.45fr) minmax(320px, 0.85fr);
+}
+
+.dashboard-chart-section .chart-data-flip {
+  margin-top: 12px;
+}
+
+.dashboard-chart-section .chart-data-flip-front > .analytics-chart {
+  margin-top: 0;
+}
+
+.dashboard-table-card {
+  margin-top: 10px;
+}
+
+.empty-ledger-header {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-bottom: 14px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+.empty-ledger-header div {
+  padding: 15px 17px;
+}
+
+.empty-ledger-header div + div {
+  border-left: 1px solid var(--border);
+}
+
+.empty-ledger-header span,
+.empty-ledger-header strong {
+  display: block;
+}
+
+.empty-ledger-header span {
+  color: #64748b;
+  font-size: 10px;
+}
+
+.empty-ledger-header strong {
+  margin-top: 5px;
+  color: #111827;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+@media (max-width: 1060px) {
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kpi-card-primary {
+    grid-column: span 1;
+  }
+
+  .dashboard-chart-grid-primary {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 860px) {
+
+  .dashboard-chart-grid,
+.dashboard-chart-grid-primary {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 680px) {
+
+  .dashboard-header {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .kpi-grid,
+.empty-ledger-header {
+    grid-template-columns: 1fr;
+  }
+
+  .empty-ledger-header div + div {
+    border-top: 1px solid var(--border);
+    border-left: 0;
+  }
+}
