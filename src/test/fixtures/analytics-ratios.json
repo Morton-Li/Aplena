@@ -1,0 +1,9 @@
+[
+  {"name":"negative income", "income":"-100.00", "expense":"50.00", "net":"-150.00", "savings":null, "incomeShare":null, "expenseShare":"100.00"},
+  {"name":"refund only", "income":null, "expense":"-100.00", "net":"100.00", "savings":null, "incomeShare":null, "expenseShare":null},
+  {"name":"zero net expense", "income":"200.00", "expense":"0.00", "net":"200.00", "savings":"100.00", "incomeShare":"100.00", "expenseShare":null},
+  {"name":"income with net refunds", "income":"200.00", "expense":"-50.00", "net":"250.00", "savings":"125.00", "incomeShare":"100.00", "expenseShare":null},
+  {"name":"positive totals", "income":"200.00", "expense":"50.00", "net":"150.00", "savings":"75.00", "incomeShare":"100.00", "expenseShare":"100.00"},
+  {"name":"zero income", "income":"0.00", "expense":"50.00", "net":"-50.00", "savings":null, "incomeShare":null, "expenseShare":"100.00"},
+  {"name":"no facts", "income":null, "expense":null, "net":null, "savings":null, "incomeShare":null, "expenseShare":null}
+]

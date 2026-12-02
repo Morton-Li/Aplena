@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -136,4 +136,30 @@ describe("automatic recording rule configuration", () => {
     await user.click(await screen.findByRole("button", { name: "确认保存" }));
     await waitFor(() => expect(saveAutomaticEntryPolicy).toHaveBeenCalledWith({ planItemId: plan.id, enabled: true, firstDate: "2026-11-20" }));
   });
+});
+
+
+it("keeps rule creation unavailable until failed editor dependencies are retried", async () => {
+  vi.mocked(listExchangeRates).mockRejectedValueOnce(new Error("汇率读取失败"));
+  setup();
+  expect(await screen.findByRole("alert")).toHaveTextContent("周期规则所需数据暂时无法读取");
+  expect(screen.getByRole("button", { name: "新建周期规则" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "新建周期规则" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "新建周期规则" }));
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+});
+
+it("locks reviewed rule fields while saving and unlocks after a failure", async () => {
+  let rejectSave!: (reason: Error) => void;
+  vi.mocked(createPlanItem).mockImplementation(() => new Promise((_, reject) => { rejectSave = reject; }));
+  const user = await newRule();
+  await user.click(screen.getByRole("button", { name: "预览并检查" }));
+  await user.click(await screen.findByRole("button", { name: "确认保存" }));
+  expect(screen.getByLabelText("计划金额")).toBeDisabled();
+  expect(screen.getByLabelText("项目名称")).toBeDisabled();
+  await act(async () => { rejectSave(new Error("保存失败")); });
+  expect(await screen.findByRole("alert")).toHaveTextContent("保存失败");
+  expect(screen.getByLabelText("计划金额")).toBeEnabled();
+  expect(screen.getByLabelText("计划金额")).toHaveValue("1200.00");
 });

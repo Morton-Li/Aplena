@@ -33,6 +33,8 @@ pub struct SoftwareUpdateError {
     pub message_key: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<Box<crate::startup::SafeDiagnostic>>,
 }
 
 impl SoftwareUpdateError {
@@ -41,6 +43,7 @@ impl SoftwareUpdateError {
             error_code: error_code.to_owned(),
             message_key: message_key.to_owned(),
             params: BTreeMap::new(),
+            diagnostic: None,
         }
     }
 
@@ -391,6 +394,54 @@ fn classify_download_error(error: UpdaterError) -> SoftwareUpdateError {
     }
 }
 
+fn classify_install_error(error: &safe_macos::SafeInstallError) -> SoftwareUpdateError {
+    use safe_macos::SafeInstallError;
+    let code = match error {
+        #[cfg(not(target_os = "macos"))]
+        SafeInstallError::UnsupportedPlatform => "UPDATE_PLATFORM_UNSUPPORTED",
+        #[cfg(target_os = "macos")]
+        SafeInstallError::NotRunningFromAppBundle => "UPDATE_APP_LOCATION_INVALID",
+        #[cfg(target_os = "macos")]
+        SafeInstallError::Io { source, .. }
+            if source.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            "UPDATE_LOCATION_NOT_WRITABLE"
+        }
+        #[cfg(target_os = "macos")]
+        SafeInstallError::Io { .. } => "UPDATE_STORAGE_UNAVAILABLE",
+        #[cfg(target_os = "macos")]
+        SafeInstallError::InvalidArchive(_) => "UPDATE_ARCHIVE_INVALID",
+        #[cfg(target_os = "macos")]
+        SafeInstallError::InstalledBundleChanged => "UPDATE_APP_CHANGED",
+        #[cfg(target_os = "macos")]
+        SafeInstallError::AtomicExchange(_) | SafeInstallError::CrossVolumeStaging => {
+            "UPDATE_ATOMIC_REPLACE_FAILED"
+        }
+        #[cfg(target_os = "macos")]
+        SafeInstallError::UnsupportedArchitecture(_)
+        | SafeInstallError::InvalidBundle(_)
+        | SafeInstallError::CommandFailed { .. }
+        | SafeInstallError::CertificateMismatch { .. } => "UPDATE_BUNDLE_VERIFICATION_FAILED",
+    };
+    SoftwareUpdateError::new(code, &format!("error.{}", code.to_lowercase()))
+}
+
+fn attach_install_diagnostic(
+    app: &AppHandle,
+    mut error: SoftwareUpdateError,
+) -> SoftwareUpdateError {
+    let diagnostic = crate::startup::SafeDiagnostic::new(
+        "update_install",
+        &error.error_code,
+        &app.package_info().version.to_string(),
+    );
+    if let Ok(directory) = crate::app_data_dir(app) {
+        crate::startup::persist_diagnostic(&directory, &diagnostic);
+    }
+    error.diagnostic = Some(Box::new(diagnostic));
+    error
+}
+
 async fn fetch_update_candidate<R: Runtime>(
     app: &AppHandle<R>,
 ) -> Result<Option<Update>, SoftwareUpdateError> {
@@ -687,11 +738,18 @@ pub async fn download_and_install_software_update(
     .await
     {
         Ok(Ok(receipt)) => Ok(receipt),
-        Ok(Err(_)) | Err(_) => Err(SoftwareUpdateError::new(
-            "UPDATE_INSTALL_FAILED",
-            "error.update_install_failed",
-        )
-        .with_version(&pending.release.version)),
+        Ok(Err(error)) => Err(attach_install_diagnostic(
+            &app,
+            classify_install_error(&error).with_version(&pending.release.version),
+        )),
+        Err(_) => Err(attach_install_diagnostic(
+            &app,
+            SoftwareUpdateError::new(
+                "UPDATE_INSTALL_INTERRUPTED",
+                "error.update_install_interrupted",
+            )
+            .with_version(&pending.release.version),
+        )),
     };
 
     match install_result {
@@ -759,8 +817,25 @@ pub async fn restart_after_software_update(
     app.restart()
 }
 
-pub(crate) fn cleanup_stale_update_backups() {
-    let _ = safe_macos::cleanup_stale_update_backups();
+pub(crate) fn cleanup_stale_update_backups(app: &AppHandle) {
+    if let Err(_error) = safe_macos::cleanup_stale_update_backups() {
+        #[cfg(target_os = "macos")]
+        if matches!(
+            _error,
+            safe_macos::SafeInstallError::NotRunningFromAppBundle
+        ) {
+            return;
+        }
+        let Ok(directory) = crate::app_data_dir(app) else {
+            return;
+        };
+        let diagnostic = crate::startup::SafeDiagnostic::new(
+            "update_cleanup",
+            "UPDATE_CLEANUP_INCOMPLETE",
+            &app.package_info().version.to_string(),
+        );
+        crate::startup::persist_diagnostic(&directory, &diagnostic);
+    }
 }
 
 #[cfg(test)]
@@ -770,6 +845,58 @@ mod tests {
         classify_download_error, fetch_update_candidate_with, manifest_download_size, nonzero,
         updater_public_key_is_valid,
     };
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn installation_errors_keep_actionable_codes_without_source_details() {
+        use super::{classify_install_error, safe_macos::SafeInstallError};
+        let errors = [
+            (
+                SafeInstallError::NotRunningFromAppBundle,
+                "UPDATE_APP_LOCATION_INVALID",
+            ),
+            (
+                SafeInstallError::Io {
+                    operation: "sensitive operation",
+                    path: "/Users/private/financial-ledger".into(),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "sensitive filesystem detail",
+                    ),
+                },
+                "UPDATE_LOCATION_NOT_WRITABLE",
+            ),
+            (
+                SafeInstallError::InvalidArchive("private archive content".to_owned()),
+                "UPDATE_ARCHIVE_INVALID",
+            ),
+            (
+                SafeInstallError::CertificateMismatch {
+                    expected: "secret expected".to_owned(),
+                    actual: "secret actual".to_owned(),
+                },
+                "UPDATE_BUNDLE_VERIFICATION_FAILED",
+            ),
+            (
+                SafeInstallError::InstalledBundleChanged,
+                "UPDATE_APP_CHANGED",
+            ),
+            (
+                SafeInstallError::AtomicExchange(std::io::Error::other(
+                    "private filesystem detail",
+                )),
+                "UPDATE_ATOMIC_REPLACE_FAILED",
+            ),
+        ];
+        for (error, expected) in errors {
+            let classified = classify_install_error(&error);
+            assert_eq!(classified.error_code, expected);
+            let serialized = serde_json::to_string(&classified).unwrap();
+            assert!(!serialized.contains("private"));
+            assert!(!serialized.contains("sensitive"));
+            assert!(!serialized.contains("secret"));
+        }
+    }
     use std::{
         io::{Read, Write},
         net::TcpListener,

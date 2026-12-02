@@ -3,19 +3,19 @@ import { useMemo, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import {
-  getHistoryAnalytics,
+  getHistorySummary,
   getMonthAnalytics,
   getStartupStatus,
   queryKeys,
   type AmountComparison,
   type CategoryBreakdown,
   type MonthAnalytics,
+  type MonthSummary,
   type ProjectBreakdown,
 } from "../../shared/api/finance";
 import { AnalyticsChart } from "../../shared/components/AnalyticsChart";
 import { ChartDataFlip } from "../../shared/components/ChartDataFlip";
 import { EmptyState } from "../../shared/components/EmptyState";
-import { describeError } from "../../shared/formatting/errors";
 import {
   compactMoney,
   currencyName,
@@ -26,6 +26,7 @@ import {
   monthLabel,
 } from "../../shared/formatting/finance";
 import { categoryLabel } from "../../shared/formatting/labels";
+import { QueryErrorState } from "../../shared/components/QueryState";
 import { LoanMonthCard } from "../loans/LoanMonthCard";
 
 const chartText = { color: "#64748b", fontSize: 11 };
@@ -41,32 +42,21 @@ export function DashboardPage() {
     enabled: Boolean(month),
   });
   const historyQuery = useQuery({
-    queryKey: queryKeys.historyAnalytics,
-    queryFn: () => getHistoryAnalytics(),
+    queryKey: queryKeys.historySummary,
+    queryFn: () => getHistorySummary(),
   });
   if (
     startupQuery.isPending ||
-    analyticsQuery.isPending ||
-    historyQuery.isPending
+    analyticsQuery.isPending
   ) {
     return <DashboardLoading />;
   }
   if (
     startupQuery.isError ||
-    analyticsQuery.isError ||
-    historyQuery.isError
+    analyticsQuery.isError
   ) {
-    return (
-      <section className="state-card state-card-error">
-        <span role="alert">
-          {describeError(
-            startupQuery.error ??
-              analyticsQuery.error ??
-              historyQuery.error,
-          )}
-        </span>
-      </section>
-    );
+    return <QueryErrorState error={startupQuery.error ?? analyticsQuery.error}
+      onRetry={() => void Promise.all([startupQuery.refetch(), analyticsQuery.refetch()])} />;
   }
   if (!startupQuery.data || !analyticsQuery.data) {
     return <section className="state-card">当前月份的财务数据尚未完成初始化。</section>;
@@ -84,6 +74,7 @@ export function DashboardPage() {
       ) : (
         <>
           <KpiGrid analytics={analytics} actualQualifier={actualQualifier} hasPlanBaseline={hasPlanBaseline} />
+          {historyQuery.isError && <QueryErrorState title="历史趋势暂不可用" error={historyQuery.error} onRetry={() => void historyQuery.refetch()} />}
           <DashboardCharts
             analytics={analytics}
             history={historyQuery.data?.months ?? []}
@@ -213,7 +204,7 @@ function DashboardCharts({
   hasPlanBaseline,
 }: {
   analytics: MonthAnalytics;
-  history: MonthAnalytics[];
+  history: MonthSummary[];
   hasPlanBaseline: boolean;
 }) {
   const recentHistory = useMemo(() => history.slice(-8), [history]);
@@ -372,13 +363,13 @@ function VarianceBadge({ comparison }: { comparison: Pick<AmountComparison, "var
   return <span className={`status-badge status-${comparison.variance_effect.toLowerCase()}`}>{labels[comparison.variance_effect]}</span>;
 }
 
-function TrendDataTable({ months, currency }: { months: MonthAnalytics[]; currency: string }) {
+function TrendDataTable({ months, currency }: { months: MonthSummary[]; currency: string }) {
   return (
     <table className="data-table"><caption className="sr-only">收入、支出与净结余精确数据</caption><thead><tr><th>月份</th><th>收入</th><th>支出</th><th>净结余</th></tr></thead><tbody>{months.map((month) => <tr key={month.month}><th><Link className="table-link" to={`/history/${month.month}`}>{month.month}</Link></th><td>{formatMoney(month.income.actual_to_date, currency)}</td><td>{formatMoney(month.expense.actual_to_date, currency)}</td><td>{formatMoney(month.net_balance.actual_to_date, currency)}</td></tr>)}</tbody></table>
   );
 }
 
-function SavingsTrendDataTable({ months }: { months: MonthAnalytics[] }) {
+function SavingsTrendDataTable({ months }: { months: MonthSummary[] }) {
   return (
     <table className="data-table"><caption className="sr-only">储蓄率趋势精确数据</caption><thead><tr><th>月份</th><th>计划储蓄率</th><th>实际储蓄率</th></tr></thead><tbody>{months.map((month) => <tr key={month.month}><th><Link className="table-link" to={`/history/${month.month}`}>{month.month}</Link></th><td>{month.planned_item_count > 0 ? formatPercent(month.planned_savings_rate_percent) : "—"}</td><td>{formatPercent(month.actual_savings_rate_percent)}</td></tr>)}</tbody></table>
   );
@@ -398,7 +389,7 @@ function DashboardLoading() {
   return <><header className="page-header compact-header"><div><p className="eyebrow">财务总览</p><h1>正在汇总本月报表</h1></div></header><section className="dashboard-loading" aria-label="正在加载财务总览"><div className="workspace-skeleton workspace-skeleton-wide" /><div className="workspace-skeleton-grid"><div className="workspace-skeleton" /><div className="workspace-skeleton" /><div className="workspace-skeleton" /></div></section></>;
 }
 
-function financialTrendOption(months: MonthAnalytics[], currentMonth: string, currency: string) {
+function financialTrendOption(months: MonthSummary[], currentMonth: string, currency: string) {
   const visible = months.slice(-8);
   return {
     tooltip: { trigger: "axis", valueFormatter: (value: number | string | null | undefined) => chartMoney(value, currency) },
@@ -414,7 +405,7 @@ function financialTrendOption(months: MonthAnalytics[], currentMonth: string, cu
   };
 }
 
-function savingsTrendOption(months: MonthAnalytics[], currentMonth: string) {
+function savingsTrendOption(months: MonthSummary[], currentMonth: string) {
   const visible = months.slice(-8);
   return {
     tooltip: { trigger: "axis", valueFormatter: (value: number | string | null | undefined) => chartPercent(value) },
@@ -502,11 +493,11 @@ function chartPercent(value: number | string | null | undefined) {
   return value === null || value === undefined || value === "-" ? "—" : `${value}%`;
 }
 
-function hasActualHistory(months: MonthAnalytics[], currentMonth: string) {
+function hasActualHistory(months: MonthSummary[], currentMonth: string) {
   return months.some((month) => month.month < currentMonth || month.income.actual_to_date !== null || month.expense.actual_to_date !== null || month.net_balance.actual_to_date !== null);
 }
 
-function hasSavingsHistory(months: MonthAnalytics[], currentMonth: string) {
+function hasSavingsHistory(months: MonthSummary[], currentMonth: string) {
   return months.some((month) => month.month < currentMonth || month.planned_savings_rate_percent !== null || month.actual_savings_rate_percent !== null);
 }
 

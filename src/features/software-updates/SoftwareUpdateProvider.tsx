@@ -35,6 +35,7 @@ export function SoftwareUpdateProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [actionError, setActionError] = useState<unknown>(null);
   const startupCheckAttempted = useRef(false);
+  const [initializationAttempt, setInitializationAttempt] = useState(0);
 
   const refreshStatus = useCallback(async () => {
     const next = await getSoftwareUpdateStatus();
@@ -93,7 +94,7 @@ export function SoftwareUpdateProvider({ children }: { children: ReactNode }) {
       disposed = true;
       unlisten?.();
     };
-  }, [check]);
+  }, [check, initializationAttempt]);
 
   const value = useMemo<SoftwareUpdateContextValue>(
     () => ({
@@ -137,6 +138,11 @@ export function SoftwareUpdateProvider({ children }: { children: ReactNode }) {
         }
       },
       clearActionError: () => setActionError(null),
+      retryInitialization: () => {
+        setLoading(true);
+        setActionError(null);
+        setInitializationAttempt((attempt) => attempt + 1);
+      },
     }),
     [actionError, check, loading, preferences, refreshStatus, status],
   );

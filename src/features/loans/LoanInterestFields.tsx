@@ -5,10 +5,10 @@ import type { LoanInterestDraft } from "./loanInterest";
 export function LoanInterestFields({ value, onChange, currency, started, today }: {
   value: LoanInterestDraft; onChange: (value: LoanInterestDraft) => void; currency: string; started: string; today: string;
 }) {
-  return <section className="loan-interest-settings" aria-label="可选利息设置">
+  return <section className="loan-interest-settings" aria-label="实际利息估算设置">
     <label className="loan-checkbox">
       <input type="checkbox" checked={value.enabled} onChange={(event) => onChange({ ...value, enabled: event.target.checked })} />
-      启用利息计算（可选）
+      启用实际利息估算（可选）
     </label>
     {value.enabled && <>
       <div className="loan-form-grid">

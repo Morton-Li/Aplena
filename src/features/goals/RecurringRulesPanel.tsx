@@ -31,6 +31,7 @@ import { formatMoney } from "../../shared/formatting/finance";
 import { Dialog } from "../../shared/components/Dialog";
 import { EmptyState } from "../../shared/components/EmptyState";
 import { Select } from "../../shared/components/Select";
+import { QueryErrorState } from "../../shared/components/QueryState";
 import {
   categoryLabel,
   flowLabel,
@@ -102,6 +103,7 @@ export function RecurringRulesPanel({ targetMonth }: { targetMonth: string }) {
   const [editor, setEditor] = useState<PlanItem | "new" | null>(null);
   const [deleting, setDeleting] = useState<PlanItem | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const editorReady = Boolean(contractQuery.data && settingsQuery.data && ratesQuery.data);
 
   const filtered = useMemo(() => {
     const needle = search.trim().toLocaleLowerCase();
@@ -133,7 +135,7 @@ export function RecurringRulesPanel({ targetMonth }: { targetMonth: string }) {
         </div>
         <div className="recurring-rules-header-actions">
           <span className="recurring-rules-summary">{plansQuery.data?.length ?? 0} 项规则</span>
-          <button className="button button-primary" type="button" onClick={() => setEditor("new")}>新建周期规则</button>
+          <button className="button button-primary" disabled={!editorReady} type="button" onClick={() => setEditor("new")}>新建周期规则</button>
         </div>
       </header>
 
@@ -166,11 +168,15 @@ export function RecurringRulesPanel({ targetMonth }: { targetMonth: string }) {
       </section>}
 
       {(plansQuery.isPending || contractQuery.isPending) && <StatePanel>正在读取周期规则…</StatePanel>}
-      {(plansQuery.isError || contractQuery.isError) && <StatePanel error={plansQuery.error ?? contractQuery.error} />}
+      {(plansQuery.isError || contractQuery.isError || settingsQuery.isError || ratesQuery.isError) && <QueryErrorState title="周期规则所需数据暂时无法读取"
+        error={plansQuery.error ?? contractQuery.error ?? settingsQuery.error ?? ratesQuery.error}
+        retrying={plansQuery.isFetching || contractQuery.isFetching || settingsQuery.isFetching || ratesQuery.isFetching}
+        onRetry={() => void Promise.all([plansQuery.refetch(), contractQuery.refetch(), settingsQuery.refetch(), ratesQuery.refetch()])}
+      />}
       {policiesQuery.isError && <div className="inline-error" role="alert">自动入账设置读取失败：{describeError(policiesQuery.error)} <button className="text-button" type="button" onClick={() => void policiesQuery.refetch()}>重新读取</button></div>}
       {plansQuery.isSuccess && filtered.length === 0 && (
         plansQuery.data.length === 0
-          ? <EmptyState eyebrow="按需启用" title="暂未配置周期规则" description="这不会影响本月实际录入和历史报表。只有需要自动生成后续月份计划基准时才需要配置。" action={<button className="button button-secondary" type="button" onClick={() => setEditor("new")}>创建周期规则</button>} />
+          ? <EmptyState eyebrow="按需启用" title="暂未配置周期规则" description="这不会影响本月实际录入和历史报表。只有需要自动生成后续月份计划基准时才需要配置。" action={<button className="button button-secondary" disabled={!editorReady} type="button" onClick={() => setEditor("new")}>创建周期规则</button>} />
           : <EmptyState compact eyebrow="没有匹配项" title="换一个筛选条件试试" description="当前搜索词与类别组合没有匹配任何规则，已有规则没有被删除。" action={<button className="button button-secondary" type="button" onClick={() => { setSearch(""); setCategory("ALL"); }}>清除筛选</button>} />
       )}
       {filtered.length > 0 && (
@@ -221,7 +227,7 @@ export function RecurringRulesPanel({ targetMonth }: { targetMonth: string }) {
                   </td>
                   <td>
                     <div className="recurring-rule-actions">
-                      <button className="button button-quiet" disabled={!policiesQuery.isSuccess} type="button" onClick={() => setEditor(item)}>编辑</button>
+                      <button className="button button-quiet" disabled={!editorReady || !policiesQuery.isSuccess} type="button" onClick={() => setEditor(item)}>编辑</button>
                       <button className="button button-danger-quiet" type="button" onClick={() => setDeleting(item)}>删除</button>
                     </div>
                   </td>
@@ -414,6 +420,7 @@ function PlanEditor({
         )}
       >
         <form className="plan-form" id="plan-editor-form" onSubmit={saveCurrentValues}>
+          <fieldset className="form-fields" disabled={saveMutation.isPending}>
           <div className="field-grid">
             <label className="field-span-2">项目名称<input autoFocus data-dialog-initial-focus {...form.register("name")} />{form.formState.errors.name && <em>{form.formState.errors.name.message}</em>}</label>
             <label>类别<Controller control={form.control} name="category" render={({ field, fieldState }) => <Select ariaLabel="类别" invalid={fieldState.invalid} value={field.value} onChange={field.onChange} onBlur={field.onBlur} ref={field.ref} options={contract.categories.map((option) => ({ value: option.code, label: option.label }))} />} /></label>
@@ -459,6 +466,7 @@ function PlanEditor({
             </>}
           </section>
           <label>备注<textarea rows={3} {...form.register("note")} /></label>
+          </fieldset>
 
           {previewIsCurrent && preview && (
             <div className="preview-card" aria-live="polite">

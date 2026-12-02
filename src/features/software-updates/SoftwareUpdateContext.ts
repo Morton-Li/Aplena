@@ -17,6 +17,7 @@ export interface SoftwareUpdateContextValue {
   cancel: () => Promise<void>;
   restart: () => Promise<void>;
   clearActionError: () => void;
+  retryInitialization: () => void;
 }
 
 export const SoftwareUpdateContext = createContext<SoftwareUpdateContextValue | null>(null);

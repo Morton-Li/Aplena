@@ -383,6 +383,11 @@ function installHarness(options: HarnessOptions = {}) {
       throw options.rejectCommand.error;
     }
     switch (command) {
+      case "get_native_startup_status":
+      case "retry_native_startup":
+        return { ready: true, diagnostic: null, diagnostic_saved: false } as T;
+      case "exit_after_startup_failure":
+        return undefined as T;
       case "get_loan_month_summary":
         return { has_loans: false } as T;
       case "get_domain_contract":
@@ -506,10 +511,12 @@ function installHarness(options: HarnessOptions = {}) {
       case "get_month_analytics": {
         const requestedMonth = args?.month as string;
         return {
-          ...(options.analytics ?? monthAnalytics()),
+          ...((options.analytics?.month === requestedMonth ? options.analytics : undefined)
+            ?? options.history?.find((month) => month.month === requestedMonth) ?? options.analytics ?? monthAnalytics()),
           month: requestedMonth,
         } as T;
       }
+      case "get_history_summary":
       case "get_history_analytics":
         return { months: options.history ?? [options.analytics ?? monthAnalytics()] } as T;
       case "get_budget_projection":
@@ -656,6 +663,47 @@ describe("planning workflows", () => {
     expect(invokeMock).toHaveBeenCalledWith("ensure_default_settings");
   });
 
+  it("keeps database startup failures visible, copies safe diagnostics and retries before enabling finance", async () => {
+    installHarness();
+    const original = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "get_native_startup_status") return Promise.resolve({
+        ready: false,
+        diagnostic_saved: true,
+        data_location: "/Users/local-test/Aplena-data",
+        diagnostic: {
+          id: "diagnostic-test-id", occurred_at: "2026-12-03T08:00:00Z",
+          stage: "database_open", error_code: "DATABASE_SCHEMA_TOO_NEW", app_version: "1.2.3",
+          platform: "macos", architecture: "aarch64", supported_schema: 10,
+          source_error: "/Users/private/private-ledger.sqlite3",
+        },
+      });
+      return original(command, args);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "本地账本暂时无法打开" });
+    expect(invokeMock).not.toHaveBeenCalledWith("ensure_default_settings");
+    expect(invokeMock).not.toHaveBeenCalledWith("get_startup_status");
+    expect(screen.queryByText(/private-ledger/)).not.toBeInTheDocument();
+    expect(screen.getByText("/Users/local-test/Aplena-data")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "复制数据位置" }));
+    await screen.findByText("数据位置已复制。");
+    expect(await navigator.clipboard.readText()).toBe("/Users/local-test/Aplena-data");
+    await user.click(screen.getByText("查看诊断信息"));
+    await user.click(screen.getByRole("button", { name: "复制诊断信息" }));
+    await screen.findByText("诊断信息已复制。");
+    expect(await navigator.clipboard.readText()).toContain("diagnostic-test-id");
+    expect(await navigator.clipboard.readText()).not.toContain("private-ledger");
+    expect(await navigator.clipboard.readText()).not.toContain("Aplena-data");
+    await user.click(screen.getByRole("button", { name: "退出应用" }));
+    expect(invokeMock).toHaveBeenCalledWith("exit_after_startup_failure");
+    await user.click(screen.getByRole("button", { name: "重试打开账本" }));
+    await screen.findByRole("heading", { name: "2026 年 8 月" });
+    expect(invokeMock).toHaveBeenCalledWith("retry_native_startup");
+    expect(invokeMock).toHaveBeenCalledWith("ensure_default_settings");
+  });
+
   it("persists the independent automatic software-update preference", async () => {
     installHarness();
     const user = userEvent.setup();
@@ -671,6 +719,27 @@ describe("planning workflows", () => {
       input: { enabled: true },
     });
     expect(invokeMock).not.toHaveBeenCalledWith("save_settings", expect.anything());
+  });
+
+  it("retries update-service initialization locally without interrupting financial pages", async () => {
+    installHarness();
+    const original = invokeMock.getMockImplementation()!;
+    let first = true;
+    invokeMock.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "get_software_update_preferences" && first) {
+        first = false;
+        return Promise.reject(new Error("sensitive local storage detail"));
+      }
+      return original(command, args);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "2026 年 8 月" });
+    await user.click(screen.getByRole("link", { name: "设置" }));
+    await user.click(await screen.findByRole("button", { name: "重试读取更新设置" }));
+    await waitFor(() => expect(screen.getByRole("switch", { name: "启动后自动检查软件更新" })).toBeEnabled());
+    expect(screen.queryByText(/sensitive local storage/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "重试读取更新设置" })).not.toBeInTheDocument();
   });
 
   it("reports an up-to-date result only for a manual software update check", async () => {

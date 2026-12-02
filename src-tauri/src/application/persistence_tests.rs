@@ -2532,7 +2532,12 @@ async fn actual_entries_aggregate_without_status_and_base_currency_lock_remains_
 
 #[tokio::test]
 async fn persisted_projection_uses_payment_items_monthly_equivalent_even_between_payment_months() {
-    let service = test_service().await;
+    let service = FinanceService::with_clock(
+        open_memory_database().await.unwrap(),
+        std::sync::Arc::new(super::clock::FixedClock("2026-06-15".parse().unwrap())),
+    )
+    .unwrap();
+    service.ensure_default_settings().await.unwrap();
     let start = YearMonth::new(2026, 1).unwrap();
     let end = YearMonth::new(2026, 12).unwrap();
     service
@@ -2576,4 +2581,103 @@ async fn persisted_projection_uses_payment_items_monthly_equivalent_even_between
         projection.fixed_commitment_ratio_percent.as_deref(),
         Some("10.00")
     );
+}
+
+#[tokio::test]
+async fn supplied_clock_controls_projection_and_cross_year_startup() {
+    for (today, current, next) in [
+        ("2026-12-31", "2026-12", "2027-01"),
+        ("2027-01-01", "2027-01", "2027-02"),
+    ] {
+        let service = FinanceService::with_clock(
+            open_memory_database().await.unwrap(),
+            std::sync::Arc::new(super::clock::FixedClock(today.parse().unwrap())),
+        )
+        .unwrap();
+        service.initialize_on_startup().await;
+        assert_eq!(service.startup_status().await.current_month, current);
+        assert_eq!(
+            service.budget_projection().await.unwrap().target_month,
+            next
+        );
+        assert_eq!(
+            service
+                .check_automatic_entries()
+                .await
+                .unwrap()
+                .current_month,
+            current
+        );
+    }
+}
+
+#[tokio::test]
+async fn batched_history_summaries_match_month_details_without_project_payloads() {
+    let service = test_service().await;
+    for index in 0..36 {
+        let month = YearMonth::new(2023, 1).unwrap().add_months(index).unwrap();
+        for category in ["FIXED_INCOME", "ESSENTIAL_EXPENSE"] {
+            let item = service
+                .create_manual_monthly_item(ManualMonthlyItemInputDto {
+                    name: format!("{month} {category}"),
+                    month: month.to_string(),
+                    category: category.into(),
+                    note: None,
+                })
+                .await
+                .unwrap();
+            if index == 0 {
+                for (effect, amount) in [("INCREASE", "120.50"), ("DECREASE", "30.25")] {
+                    service
+                        .create_actual_entry(
+                            serde_json::from_value(serde_json::json!({
+                                "monthlyItemId": item.id, "occurredOn": format!("{month}-02"),
+                                "effect": effect, "amount": amount, "currency": "CNY",
+                                "exchangeRate": "1", "exchangeRateSource": "BASE_CURRENCY",
+                                "exchangeRateObservedOn": format!("{month}-02")
+                            }))
+                            .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+    }
+    service
+        .create_loan(super::loans::types::LoanInput {
+            id: Uuid::new_v4().to_string(),
+            name: "本金月份".into(),
+            counterparty: "测试".into(),
+            direction: "BORROWED".into(),
+            principal: "500".into(),
+            started_on: "2022-12-01".into(),
+            opening_only: false,
+            note: None,
+            interest: None,
+        })
+        .await
+        .unwrap();
+    let summaries = service.history_summary().await.unwrap();
+    assert_eq!(summaries.months.len(), 37);
+    assert_eq!(summaries.months[0].month, "2022-12");
+    assert_eq!(summaries.months[0].total_item_count, 0);
+    assert_eq!(
+        summaries.months[1].income.actual_to_date.as_deref(),
+        Some("90.25")
+    );
+    assert_eq!(
+        summaries.months[1].expense.actual_to_date.as_deref(),
+        Some("90.25")
+    );
+    for summary in summaries.months {
+        let detail = service
+            .month_analytics(summary.month.clone())
+            .await
+            .unwrap();
+        assert_eq!(summary, super::dto::MonthSummaryDto::from(detail));
+        let json = serde_json::to_value(summary).unwrap();
+        assert!(json.get("projects").is_none());
+        assert!(json.get("important_variances").is_none());
+    }
 }

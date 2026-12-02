@@ -10,7 +10,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../software-updates/SoftwareUpdateCard", () => ({ SoftwareUpdateCard: () => null }));
 beforeEach(() => { vi.mocked(invoke).mockReset(); });
 
-function setup(options: { rates?: string[]; beforeSave?: (input: SettingsInput) => Promise<void> } = {}) {
+function setup(options: { rates?: string[]; failRatesOnce?: boolean; beforeSave?: (input: SettingsInput) => Promise<void> } = {}) {
   let settings = { base_currency: "CNY", auto_update_exchange_rates: false, created_at: "", updated_at: "" };
   const rates: ExchangeRate[] = [{ currency: "CNY", base_currency: "CNY", rate: "1.00000000", is_base_currency: true, source: "BASE_CURRENCY", observed_on: null, plan_reference_count: 0, updated_at: "" }];
   for (const currency of options.rates ?? []) {
@@ -19,6 +19,7 @@ function setup(options: { rates?: string[]; beforeSave?: (input: SettingsInput) 
   let settingsWrites = Promise.resolve();
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     if (command === "get_settings") return settings as never;
+    if (command === "list_exchange_rates" && options.failRatesOnce) { options.failRatesOnce = false; throw new Error("读取失败"); }
     if (command === "list_exchange_rates") return rates.map((rate) => ({ ...rate, base_currency: settings.base_currency, is_base_currency: rate.currency === settings.base_currency })) as never;
     if (command === "save_settings") {
       const input = (args as { input: SettingsInput }).input;
@@ -112,4 +113,13 @@ describe("base currency settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "添加汇率" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("upsert_exchange_rate", { input: { currency: "GBP", rate: "1.25" } }));
   });
+});
+
+
+it("offers recovery when the settings dependencies cannot be read", async () => {
+  setup({ failRatesOnce: true });
+  expect(await screen.findByRole("alert")).toBeInTheDocument();
+  expect(screen.queryByRole("combobox", { name: "本位币" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  expect(await screen.findByRole("combobox", { name: "本位币" })).toBeEnabled();
 });

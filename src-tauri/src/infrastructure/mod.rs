@@ -3,6 +3,7 @@ mod error;
 mod models;
 mod store;
 
+pub(crate) use database::latest_schema_version;
 pub use database::open_database;
 #[cfg(test)]
 pub use database::open_memory_database;

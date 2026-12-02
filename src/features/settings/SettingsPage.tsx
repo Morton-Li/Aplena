@@ -19,6 +19,7 @@ import {
 } from "../../shared/api/referenceRates";
 import { syncOfficialReferenceRates } from "../../shared/api/referenceRateSync";
 import { Select } from "../../shared/components/Select";
+import { QueryErrorState } from "../../shared/components/QueryState";
 import { describeError } from "../../shared/formatting/errors";
 import { currencyName, formatEntryRateSource } from "../../shared/formatting/finance";
 import { SoftwareUpdateCard } from "../software-updates/SoftwareUpdateCard";
@@ -51,7 +52,7 @@ export function SettingsPage() {
       </header>
       {(settingsQuery.isPending || ratesQuery.isPending) && <section className="state-card">正在读取设置…</section>}
       {(settingsQuery.isError || ratesQuery.isError) && (
-        <section className="state-card"><span role="alert">{describeError(settingsQuery.error ?? ratesQuery.error)}</span></section>
+        <QueryErrorState error={settingsQuery.error ?? ratesQuery.error} retrying={settingsQuery.isFetching || ratesQuery.isFetching} onRetry={() => void Promise.all([settingsQuery.refetch(), ratesQuery.refetch()])} />
       )}
       {settingsQuery.data && ratesQuery.data && <div className="settings-grid">
         <GeneralSettings settings={settingsQuery.data} currencies={Array.from(new Set([...SUPPORTED_CURRENCIES, ...ratesQuery.data.map((rate) => rate.currency)]))} />
@@ -100,7 +101,7 @@ function GeneralSettings({ settings, currencies }: { settings: Settings; currenc
       <div className="base-currency-controls">
         <label className="base-currency-field">
           <span>币种</span>
-          <Controller control={form.control} name="baseCurrency" render={({ field, fieldState }) => <Select ariaLabel="本位币" invalid={fieldState.invalid} value={field.value} onChange={field.onChange} onBlur={field.onBlur} ref={field.ref} options={currencies.map((currency) => ({ value: currency, label: currencyName(currency), description: currency }))} />} />
+          <Controller control={form.control} name="baseCurrency" render={({ field, fieldState }) => <Select ariaLabel="本位币" disabled={mutation.isPending} invalid={fieldState.invalid} value={field.value} onChange={field.onChange} onBlur={field.onBlur} ref={field.ref} options={currencies.map((currency) => ({ value: currency, label: currencyName(currency), description: currency }))} />} />
         </label>
         <button className="button button-secondary" disabled={mutation.isPending || !form.formState.isDirty} type="submit">{mutation.isPending ? "保存中…" : "保存"}</button>
       </div>
@@ -214,8 +215,8 @@ function RateSettings({ settings }: { settings: Settings }) {
       </div>
       {syncMutation.isSuccess && <div className="inline-success" role="status">已更新 {syncMutation.data.updatedCount} 个币种的欧洲央行每日参考汇率{syncMutation.data.observedOn ? `（参考日期 ${syncMutation.data.observedOn}）` : ""}，既有费用的汇率快照未作修改。</div>}
       <form className="rate-form" onSubmit={form.handleSubmit((values) => saveMutation.mutate({ input: { currency: values.currency.toUpperCase(), rate: values.rate }, baseCurrency: rateBase }))}>
-        <label>币种<input aria-label="汇率币种" disabled={editing !== null} placeholder="USD" maxLength={3} {...form.register("currency")} />{form.formState.errors.currency && <em>{form.formState.errors.currency.message}</em>}</label>
-        <label>汇率（{rateBase}）<input aria-label="汇率值" inputMode="decimal" placeholder="7.25000000" {...form.register("rate", { onChange: () => setDraftBase((base) => base ?? settings.base_currency) })} />{form.formState.errors.rate && <em>{form.formState.errors.rate.message}</em>}</label>
+        <label>币种<input aria-label="汇率币种" disabled={editing !== null || saveMutation.isPending} placeholder="USD" maxLength={3} {...form.register("currency")} />{form.formState.errors.currency && <em>{form.formState.errors.currency.message}</em>}</label>
+        <label>汇率（{rateBase}）<input aria-label="汇率值" disabled={saveMutation.isPending} inputMode="decimal" placeholder="7.25000000" {...form.register("rate", { onChange: () => setDraftBase((base) => base ?? settings.base_currency) })} />{form.formState.errors.rate && <em>{form.formState.errors.rate.message}</em>}</label>
         <button className="button button-secondary" disabled={saveMutation.isPending || draftBaseChanged} type="submit">{editing ? "更新汇率" : "添加汇率"}</button>
         {(editing || draftBaseChanged) && <button className="button button-quiet" disabled={saveMutation.isPending} type="button" onClick={() => { resetRate(); saveMutation.reset(); }}>取消编辑</button>}
       </form>

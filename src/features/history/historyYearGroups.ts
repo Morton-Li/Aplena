@@ -1,9 +1,9 @@
-import type { CategoryBreakdown, MonthAnalytics } from "../../shared/api/finance";
+import type { CategoryBreakdown, MonthSummary } from "../../shared/api/finance";
 
 export interface HistoryYearGroup {
   year: string;
   currency: string;
-  months: MonthAnalytics[];
+  months: MonthSummary[];
   monthCount: number;
   actualIncome: string | null;
   actualExpense: string | null;
@@ -18,8 +18,8 @@ export interface HistoryYearGroup {
   categories: CategoryBreakdown[];
 }
 
-export function groupHistoryByYear(months: MonthAnalytics[]): HistoryYearGroup[] {
-  const grouped = new Map<string, MonthAnalytics[]>();
+export function groupHistoryByYear(months: MonthSummary[]): HistoryYearGroup[] {
+  const grouped = new Map<string, MonthSummary[]>();
   for (const month of months) {
     const year = month.month.slice(0, 4);
     const existing = grouped.get(year) ?? [];
@@ -36,7 +36,7 @@ export function defaultExpandedHistoryYears(groups: HistoryYearGroup[]): string[
   return groups.length === 0 ? [] : [groups[0].year];
 }
 
-function buildYearGroup(year: string, months: MonthAnalytics[]): HistoryYearGroup {
+function buildYearGroup(year: string, months: MonthSummary[]): HistoryYearGroup {
   const sortedMonths = [...months].sort((left, right) => right.month.localeCompare(left.month));
   const incomeCents = sumAmounts(sortedMonths.map((month) => month.income.actual_to_date));
   const expenseCents = sumAmounts(sortedMonths.map((month) => month.expense.actual_to_date));
@@ -63,8 +63,8 @@ function buildYearGroup(year: string, months: MonthAnalytics[]): HistoryYearGrou
       flow_type: first.flow_type,
       planned_amount: formatCents(planned) ?? "0.00",
       actual_to_date: formatCents(actual),
-      planned_share_percent: savingsRate(first.flow_type === "INCOME" ? plannedIncome : plannedExpense, planned),
-      actual_share_percent: savingsRate(first.flow_type === "INCOME" ? incomeCents : expenseCents, actual),
+      planned_share_percent: sharePercent(first.flow_type === "INCOME" ? plannedIncome : plannedExpense, planned),
+      actual_share_percent: sharePercent(first.flow_type === "INCOME" ? incomeCents : expenseCents, actual),
     };
   });
 
@@ -111,6 +111,15 @@ function formatCents(value: bigint | null): string | null {
 
 function savingsRate(incomeCents: bigint | null, netCents: bigint | null): string | null {
   if (incomeCents === null || incomeCents <= 0n || netCents === null) return null;
+  return percentOfPositiveTotal(netCents, incomeCents);
+}
+
+function sharePercent(totalCents: bigint | null, amountCents: bigint | null): string | null {
+  if (totalCents === null || totalCents <= 0n || amountCents === null) return null;
+  return percentOfPositiveTotal(amountCents, totalCents);
+}
+
+function percentOfPositiveTotal(netCents: bigint, incomeCents: bigint): string {
   const scaled = netCents * 10_000n;
   const rounded = scaled >= 0n
     ? (scaled + incomeCents / 2n) / incomeCents
