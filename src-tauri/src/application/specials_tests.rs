@@ -728,3 +728,104 @@ async fn zero_allocation_is_a_real_baseline_and_does_not_create_actual_facts() {
     assert_eq!(detail.project.actual_net_amount, None);
     assert!(detail.entries.is_empty());
 }
+
+#[tokio::test]
+async fn batched_project_summaries_preserve_absence_refunds_archives_and_large_totals() {
+    let service = service().await;
+    let mut expected = Vec::new();
+    for index in 0..24 {
+        let project = project(&service, "1000").await;
+        let variant = index % 4;
+        if variant != 0 {
+            service
+                .create_special_actual_entry(actual(
+                    &project,
+                    "2000-06",
+                    "ESSENTIAL_EXPENSE",
+                    "INCREASE",
+                    "50",
+                    None,
+                ))
+                .await
+                .unwrap();
+        }
+        if variant == 2 || variant == 3 {
+            service
+                .create_special_actual_entry(actual(
+                    &project,
+                    "2000-06",
+                    "ESSENTIAL_EXPENSE",
+                    "DECREASE",
+                    if variant == 2 { "50" } else { "75" },
+                    None,
+                ))
+                .await
+                .unwrap();
+        }
+        // Future allocations remain nominal budget and must not multiply actual totals.
+        for month in ["2098-07", "2098-08"] {
+            service
+                .save_special_allocation_unlocked(
+                    allocation(&project, month, "ESSENTIAL_EXPENSE", "100"),
+                    self::month("2000-06"),
+                )
+                .await
+                .unwrap();
+        }
+        if variant == 3 {
+            service
+                .archive_special_project(ArchiveSpecialProjectInputDto {
+                    id: project.id.clone(),
+                    archived: true,
+                })
+                .await
+                .unwrap();
+        }
+        expected.push((project.id, variant));
+    }
+    let large = project(&service, "0").await;
+    for _ in 0..2 {
+        service
+            .create_special_actual_entry(actual(
+                &large,
+                "2000-06",
+                "ESSENTIAL_EXPENSE",
+                "INCREASE",
+                "92233720368547758.07",
+                None,
+            ))
+            .await
+            .unwrap();
+    }
+    let summaries = service.list_special_projects().await.unwrap();
+    assert_eq!(summaries.len(), 25);
+    assert!(
+        summaries
+            .windows(2)
+            .all(|pair| !pair[0].archived || pair[1].archived)
+    );
+    for (id, variant) in expected {
+        let summary = summaries.iter().find(|project| project.id == id).unwrap();
+        let detail = service.get_special_project(id).await.unwrap();
+        assert_eq!(*summary, detail.project);
+        assert_eq!(summary.allocated_budget, "200.00");
+        assert_eq!(
+            summary.actual_net_amount.as_deref(),
+            match variant {
+                0 => None,
+                1 => Some("50.00"),
+                2 => Some("0.00"),
+                _ => Some("-25.00"),
+            }
+        );
+    }
+    let summary = summaries
+        .iter()
+        .find(|project| project.id == large.id)
+        .unwrap();
+    assert_eq!(
+        summary.actual_net_amount.as_deref(),
+        Some("184467440737095516.14")
+    );
+    assert_eq!(summary.remaining_budget, "-184467440737095516.14");
+}

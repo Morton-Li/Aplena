@@ -38,7 +38,9 @@ function setup({ route = "/history", needsInitialization = false, historyMonths 
   const entries: object[] = [];
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     switch (command) {
-      case "get_history_analytics": return { months: historyMonths } as never;
+      case "get_history_summary": return { months: historyMonths } as never;
+      case "list_existing_months": return historyMonths.map((month) => month.month) as never;
+      case "get_month_analytics": return (historyMonths.find((month) => month.month === (args as { month: string }).month) ?? { ...previous, month: (args as { month: string }).month, total_item_count: 0 }) as never;
       case "get_startup_status": return { current_month: "2026-11", initialization: null, error: null } as never;
       case "get_loan_month_summary": return { has_loans: false } as never;
       case "list_exchange_rates": return [{ currency: "CNY", base_currency: "CNY", rate: "1.00000000", is_base_currency: true, source: "BASE_CURRENCY", observed_on: null, plan_reference_count: 0, updated_at: "" }] as never;

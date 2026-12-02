@@ -1,16 +1,17 @@
 mod application;
 mod application_updates;
 mod infrastructure;
+mod startup;
 
 use application::{
-    FinanceService, archive_special_project, calculate_budget_projection, check_automatic_entries,
+    archive_special_project, calculate_budget_projection, check_automatic_entries,
     create_actual_entry, create_loan, create_manual_monthly_item, create_plan_item,
     create_special_actual_entry, delete_actual_entry, delete_exchange_rate, delete_loan_advance,
     delete_loan_payment, delete_manual_monthly_item, delete_plan_item, delete_special_allocation,
     ensure_default_settings, get_budget_projection, get_domain_contract, get_history_analytics,
-    get_loan, get_loan_month_summary, get_month_analytics, get_month_initialization_status,
-    get_settings, get_special_project, get_startup_status, import_reference_rates,
-    initialize_month, list_actual_entries, list_automatic_entry_policies,
+    get_history_summary, get_loan, get_loan_month_summary, get_month_analytics,
+    get_month_initialization_status, get_settings, get_special_project, get_startup_status,
+    import_reference_rates, initialize_month, list_actual_entries, list_automatic_entry_policies,
     list_automatic_occurrences, list_exchange_rates, list_existing_months, list_loans,
     list_monthly_items, list_plan_items, list_special_projects, preview_loan_interest,
     preview_loan_payment, preview_loan_schedule, preview_month, preview_plan_item,
@@ -20,12 +21,14 @@ use application::{
     update_monthly_note, update_plan_item, upsert_exchange_rate,
 };
 use application_updates::{
-    SoftwareUpdateService, cancel_software_update, check_software_update,
-    cleanup_stale_update_backups, download_and_install_software_update,
+    cancel_software_update, check_software_update, download_and_install_software_update,
     get_software_update_preferences, get_software_update_status, restart_after_software_update,
     set_software_update_auto_check, updater_public_key,
 };
-use infrastructure::open_database;
+use startup::{
+    NativeStartupService, exit_after_startup_failure, get_native_startup_status,
+    retry_native_startup,
+};
 use std::path::{Path, PathBuf};
 use tauri::Manager;
 
@@ -82,7 +85,7 @@ fn isolated_data_dir(
     }
 }
 
-fn app_data_dir(app: &tauri::App) -> Result<PathBuf, Box<dyn std::error::Error>> {
+fn app_data_dir(app: &tauri::AppHandle) -> Result<PathBuf, Box<dyn std::error::Error>> {
     #[cfg(debug_assertions)]
     let compiled = option_env!("APLENA_COMPILED_SMOKE_DATA_DIR");
     #[cfg(not(debug_assertions))]
@@ -107,20 +110,14 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
-            let app_data_dir = app_data_dir(app)?;
-            std::fs::create_dir_all(&app_data_dir)?;
-            let store = tauri::async_runtime::block_on(open_database(
-                &app_data_dir.join("aplena.sqlite3"),
-            ))?;
-            let update_service = SoftwareUpdateService::new(store.clone());
-            let service = FinanceService::new(store)?;
-            tauri::async_runtime::block_on(service.initialize_on_startup());
-            app.manage(service);
-            app.manage(update_service);
-            tauri::async_runtime::spawn_blocking(cleanup_stale_update_backups);
+            app.manage(NativeStartupService::default());
+            tauri::async_runtime::block_on(startup::initialize(app.handle()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_native_startup_status,
+            retry_native_startup,
+            exit_after_startup_failure,
             create_loan,
             list_loans,
             get_loan,
@@ -176,6 +173,7 @@ pub fn run() {
             initialize_month,
             get_month_analytics,
             get_history_analytics,
+            get_history_summary,
             get_budget_projection,
             get_software_update_preferences,
             set_software_update_auto_check,

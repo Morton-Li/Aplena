@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import ratioCases from "../../test/fixtures/analytics-ratios.json";
+
 import type { MonthAnalytics } from "../../shared/api/finance";
 import { defaultExpandedHistoryYears, groupHistoryByYear } from "./historyYearGroups";
 
@@ -103,4 +105,20 @@ describe("history year groups", () => {
     expect(group.actualNetBalance).toBe("90071992547401.91");
     expect(group.actualMonthCount).toBe(2);
   });
+});
+
+// Shared with Rust monthly analytics: the same facts must have the same ratio policy.
+it.each(ratioCases)("uses the monthly ratio contract: $name", (entry) => {
+  const source = month("2026-06", entry.income, entry.expense, entry.net);
+  source.categories = [
+    { category: "FIXED_INCOME", flow_type: "INCOME", planned_amount: "0.00", actual_to_date: entry.income, planned_share_percent: null, actual_share_percent: null },
+    { category: "ESSENTIAL_EXPENSE", flow_type: "EXPENSE", planned_amount: "0.00", actual_to_date: entry.expense, planned_share_percent: null, actual_share_percent: null },
+  ];
+  const [year] = groupHistoryByYear([source]);
+  expect(year.actualIncome).toBe(entry.income);
+  expect(year.actualExpense).toBe(entry.expense);
+  expect(year.actualNetBalance).toBe(entry.net);
+  expect(year.actualSavingsRatePercent).toBe(entry.savings);
+  expect(year.categories[0].actual_share_percent).toBe(entry.incomeShare);
+  expect(year.categories[1].actual_share_percent).toBe(entry.expenseShare);
 });

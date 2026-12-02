@@ -85,6 +85,9 @@ describe("monthly saving after an ECB body timeout", () => {
     fireEvent.click(save);
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(screen.getByRole("button", { name: "保存中…" })).toBeDisabled();
+    expect(screen.getByLabelText("原币金额")).toBeDisabled();
+    expect(screen.getByLabelText("备注（可选）")).toBeDisabled();
+    expect(screen.getByRole("combobox", { name: "实际条目币种" })).toBeDisabled();
     await act(async () => { await vi.advanceTimersByTimeAsync(10_001); });
     expect(signal.aborted).toBe(true);
     const writes = vi.mocked(invoke).mock.calls.filter(([command]) => command === "create_actual_entry");
@@ -109,4 +112,20 @@ describe("monthly saving after an ECB body timeout", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
     client.clear();
   });
+});
+
+
+it("explains a failed rate dependency and opens the waiting editor after retry", async () => {
+  let fail!: (reason: Error) => void;
+  const rates = new Promise<ExchangeRate[]>((_, reject) => { fail = reject; });
+  const client = setup(rates);
+  await act(async () => { fail(new Error("汇率读取失败")); });
+  fireEvent.click(await screen.findByRole("button", { name: "添加支出或退款" }));
+  expect(screen.queryByRole("dialog", { name: "添加支出或退款" })).not.toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("汇率暂时无法读取");
+  const previous = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, args) => command === "list_exchange_rates" ? [baseRate] as never : previous(command, args));
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  expect(await screen.findByRole("dialog", { name: "添加支出或退款" })).toBeInTheDocument();
+  client.clear();
 });

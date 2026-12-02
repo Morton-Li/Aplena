@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { LoanAdvance, LoanAdvanceInput, LoanDetail, LoanScheduleInput } from "../../shared/api/loans";
+import type { LoanAdvance, LoanAdvanceInput, LoanDetail, LoanInstallment, LoanScheduleInput } from "../../shared/api/loans";
 import { LoanEditor, LoanPaymentEditor, LoanScheduleEditor } from "./LoanEditors";
 import { LoansPage } from "./LoansPage";
 
@@ -45,13 +45,14 @@ it("records, corrects and deletes a principal advance from the lending workspace
   const user = userEvent.setup();
   wrap(<MemoryRouter><LoansPage /></MemoryRouter>);
   await user.click(screen.getByRole("button", { name: "待他人归还" }));
-  await user.click(await screen.findByRole("button", { name: "追加借出" }));
+  await user.click(await screen.findByRole("button", { name: "本金与收付" }));
+  await user.click(screen.getByRole("button", { name: "追加借出" }));
   const editor = within(screen.getByRole("dialog", { name: "追加借出" }));
   await user.type(editor.getByLabelText("追加本金（CNY）"), "200");
   fireEvent.change(editor.getByLabelText("发生日期"), { target: { value: "2000-02-12" } });
   await user.click(editor.getByRole("button", { name: "保存" }));
   const table = within(await screen.findByRole("table", { name: "借出与归还记录" }));
-  const balance = within(screen.getByRole("region", { name: "借贷余额" }));
+  const balance = within(screen.getByRole("region", { name: "借贷关键状态" }));
   expect(balance.getByText("剩余本金").parentElement).toHaveTextContent("1,200.00");
   expect(invoke).toHaveBeenCalledWith("save_loan_advance", { input: expect.objectContaining({ loanId: detail.loan.id, occurredOn: "2000-02-12", principal: "200" }) });
 
@@ -94,6 +95,7 @@ it("keeps a new advance attached to its original loan after history navigation",
   await screen.findByRole("heading", { name: otherLoan.name });
   await user.click(screen.getByRole("button", { name: new RegExp(detail.loan.name) }));
   await screen.findByRole("heading", { name: detail.loan.name });
+  await user.click(screen.getByRole("button", { name: "本金与收付" }));
   await user.click(screen.getByRole("button", { name: "追加借入" }));
   const editor = within(screen.getByRole("dialog", { name: "追加借入" }));
   await user.type(editor.getByLabelText("追加本金（CNY）"), "200");
@@ -238,7 +240,7 @@ it.each([
   wrap(<LoanEditor loan={detail.loan} currency="CNY" direction="BORROWED" onClose={vi.fn()} onSaved={saved} />);
   expect(screen.queryByText(/本金、方向与起始日期保留为建档事实/)).not.toBeInTheDocument();
   expect(screen.queryByRole("combobox", { name: "计息模式" })).not.toBeInTheDocument();
-  await user.click(screen.getByRole("checkbox", { name: "启用利息计算（可选）" }));
+  await user.click(screen.getByRole("checkbox", { name: "启用实际利息估算（可选）" }));
   await user.click(screen.getByRole("combobox", { name: "计息模式" }));
   await user.click(screen.getByRole("option", { name: modeLabel }));
   await user.click(screen.getByRole("combobox", { name: "计息周期" }));
@@ -257,11 +259,11 @@ it("restores interest settings and explicitly disables them without rewriting ac
   const loan = { ...detail.loan, interest: { mode: "COMPOUND" as const, frequency: "MONTH" as const, ratePercent: "1.2", fixedAmount: "0.00", startedOn: "2000-02-01" } };
   vi.mocked(invoke).mockResolvedValue(undefined);
   wrap(<LoanEditor loan={loan} currency="CNY" direction="BORROWED" onClose={vi.fn()} onSaved={vi.fn().mockResolvedValue(undefined)} />);
-  expect(screen.getByRole("checkbox", { name: "启用利息计算（可选）" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "启用实际利息估算（可选）" })).toBeChecked();
   expect(screen.getByRole("combobox", { name: "计息模式" })).toHaveTextContent("按周期复利");
   expect(screen.getByLabelText(/利率（%）/)).toHaveValue(1.2);
   expect(screen.getByLabelText("起息日期")).toHaveValue("2000-02-01");
-  await user.click(screen.getByRole("checkbox", { name: "启用利息计算（可选）" }));
+  await user.click(screen.getByRole("checkbox", { name: "启用实际利息估算（可选）" }));
   await user.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledExactlyOnceWith("update_loan_metadata", { input: expect.objectContaining({ interest: { rule: null } }) }));
 });
@@ -305,6 +307,7 @@ it.each(["BORROWED", "LENT"] as const)("combines %s advances and repayments chro
   });
   wrap(<MemoryRouter><LoansPage /></MemoryRouter>);
   await user.click(screen.getByRole("button", { name: direction === "BORROWED" ? "我需偿还" : "待他人归还" }));
+  await user.click(await screen.findByRole("button", { name: "本金与收付" }));
   const table = within(await screen.findByRole("table", { name: direction === "BORROWED" ? "借入与偿还记录" : "借出与归还记录" }));
   const rows = table.getAllByRole("row");
   expect(rows).toHaveLength(3);
@@ -320,4 +323,34 @@ it.each(["BORROWED", "LENT"] as const)("combines %s advances and repayments chro
   await user.click(within(screen.getByRole("dialog", { name: "删除这笔实际收付？" })).getByRole("button", { name: "确认删除" }));
   await waitFor(() => expect(table.getAllByRole("row")).toHaveLength(2));
   expect(invoke).toHaveBeenCalledWith("delete_loan_payment", { input: { id: "payment", expectedUpdatedAt: "payment-revision" } });
+});
+
+
+it("starts each selected contract at its own summary and first schedule page", async () => {
+  const loans = [detail.loan, { ...detail.loan, id: "second", name: "第二笔借款" }];
+  const installments: LoanInstallment[] = Array.from({ length: 45 }, (_, index) => ({
+    id: String(index), version_id: "v1", position: index + 1, due_on: "2030-01-01",
+    principal: "10.00", interest: "0.00", fees: "0.00", paid_principal: "0.00", paid_interest: "0.00", paid_fees: "0.00",
+    remaining_principal: "10.00", remaining_interest: "0.00", remaining_fees: "0.00", remaining_total: "10.00", state: "PENDING", superseded: false,
+  }));
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    switch (command) {
+      case "list_loans": return loans;
+      case "get_loan": return { ...detail, loan: loans.find(loan => loan.id === (args as { id: string }).id), installments };
+      case "get_settings": return { base_currency: "CNY" };
+      case "get_startup_status": return { current_month: "2026-11" };
+      case "get_loan_month_summary": return { has_loans: false };
+      default: throw new Error(command);
+    }
+  });
+  const user = userEvent.setup();
+  wrap(<MemoryRouter><LoansPage /></MemoryRouter>);
+  await user.click(await screen.findByRole("button", { name: "分期计划" }));
+  await user.click(screen.getByRole("button", { name: "下一页" }));
+  expect(screen.getByText("第 41 期")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: /第二笔借款/ }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "摘要" })).toHaveAttribute("aria-pressed", "true"));
+  await user.click(screen.getByRole("button", { name: "分期计划" }));
+  expect(screen.getByText("第 1 期")).toBeInTheDocument();
+  expect(screen.queryByText("第 41 期")).not.toBeInTheDocument();
 });

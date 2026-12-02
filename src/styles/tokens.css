@@ -1,0 +1,30 @@
+/* Design tokens */
+
+:root {
+  --canvas: #f4f6f9;
+  --surface: #ffffff;
+  --surface-soft: #f8fafc;
+  --surface-tint: #eef4ff;
+  --ink: #111827;
+  --ink-soft: #334155;
+  --muted: #64748b;
+  --muted-quiet: #7c899c;
+  --border: #d8dee8;
+  --border-strong: #b8c2d1;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: #eaf1ff;
+  --danger: #c33d4a;
+  --warning: #b7791f;
+  --success: #087a55;
+  --focus: #3b82f6;
+  --shadow-card: 0 1px 2px rgb(15 23 42 / 5%);
+  --shadow-float: 0 18px 48px rgb(15 23 42 / 18%);
+  --radius-control: 8px;
+  --radius-card: 10px;
+  --control-height: 44px;
+  --window-titlebar-height: 30px;
+}
+:root {
+  --loan-border: #e2e8f0;
+}

@@ -442,13 +442,41 @@ impl Store {
         rows.iter().map(monthly_item_from_row).collect()
     }
 
+    /// One joined read for history; summaries never perform a query per month.
+    pub(crate) async fn list_history_monthly_items_on(
+        connection: &mut SqliteConnection,
+    ) -> Result<Vec<StoredMonthlyItem>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT m.id, m.source_plan_item_id, m.source_special_project_id, m.source_special_allocation_id, m.month, m.snapshot_name, m.category, m.flow_type, \
+                    m.recognition_mode, m.item_source, m.item_origin, m.scheduled_date, m.planned_amount_scaled, \
+                    CASE WHEN COUNT(e.id) > 0 \
+                      THEN SUM(CASE e.effect WHEN 'INCREASE' THEN e.amount_scaled ELSE -e.amount_scaled END) \
+                      ELSE NULL END AS derived_actual_amount_scaled, \
+                    COUNT(e.id) AS actual_entry_count, m.currency_code, \
+                    m.note, m.created_at, m.updated_at \
+             FROM monthly_items m LEFT JOIN actual_entries e ON e.monthly_item_id = m.id \
+             GROUP BY m.id \
+             ORDER BY m.flow_type, m.category, m.snapshot_name, m.id",
+        )
+        .fetch_all(&mut *connection)
+        .await?;
+        rows.iter().map(monthly_item_from_row).collect()
+    }
+
     pub async fn list_existing_months(&self) -> Result<Vec<YearMonth>, StoreError> {
+        let mut connection = self.acquire().await?;
+        Self::list_existing_months_on(&mut connection).await
+    }
+
+    pub(crate) async fn list_existing_months_on(
+        connection: &mut SqliteConnection,
+    ) -> Result<Vec<YearMonth>, StoreError> {
         let rows: Vec<String> = sqlx::query_scalar(
             "SELECT month FROM monthly_items UNION
                  SELECT substr(occurred_on,1,7)||'-01' FROM loan_principal_movements WHERE is_cash=1
                  ORDER BY month DESC",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *connection)
         .await?;
         rows.iter()
             .map(|value| YearMonth::from_database_anchor(value).map_err(StoreError::from))

@@ -14,8 +14,7 @@ use super::{
     dto::{ActualEntryDto, ActualEntryInputDto},
     error::AppError,
     service::{
-        FinanceService, actual_entry_dto, current_natural_month, parse_actual_entry, parse_month,
-        parse_uuid, timestamp,
+        FinanceService, actual_entry_dto, parse_actual_entry, parse_month, parse_uuid, timestamp,
     },
 };
 
@@ -145,16 +144,7 @@ impl FinanceService {
         let _operation = self.operation_gate.read().await;
         let store = self.current_store().await;
         let mut transaction = store.pool().begin().await.map_err(database_error)?;
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM special_projects ORDER BY archived, updated_at DESC, id",
-        )
-        .fetch_all(&mut *transaction)
-        .await
-        .map_err(database_error)?;
-        let mut projects = Vec::with_capacity(ids.len());
-        for id in ids {
-            projects.push(project_dto_on(&mut transaction, persisted_uuid(&id)?).await?);
-        }
+        let projects = list_project_summaries_on(&mut transaction).await?;
         transaction.commit().await.map_err(database_error)?;
         Ok(projects)
     }
@@ -306,7 +296,7 @@ impl FinanceService {
         input: SpecialAllocationInputDto,
     ) -> Result<SpecialAllocationDto, AppError> {
         let _operation = self.operation_gate.read().await;
-        self.save_special_allocation_unlocked(input, current_natural_month()?)
+        self.save_special_allocation_unlocked(input, self.current_month()?)
             .await
     }
 
@@ -435,7 +425,7 @@ impl FinanceService {
 
     pub async fn delete_special_allocation(&self, id: String) -> Result<(), AppError> {
         let _operation = self.operation_gate.read().await;
-        self.delete_special_allocation_unlocked(id, current_natural_month()?)
+        self.delete_special_allocation_unlocked(id, self.current_month()?)
             .await
     }
 
@@ -645,6 +635,56 @@ impl FinanceService {
     }
 }
 
+/// Three reads regardless of project count; summaries never load entry DTOs.
+/// Decimal accumulation preserves the supported aggregate range beyond SQLite i64 SUM.
+async fn list_project_summaries_on(
+    connection: &mut SqliteConnection,
+) -> Result<Vec<SpecialProjectDto>, AppError> {
+    let projects =
+        sqlx::query("SELECT * FROM special_projects ORDER BY archived,updated_at DESC,id")
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(database_error)?;
+    if projects.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut totals = BTreeMap::<String, (Decimal, Option<Decimal>)>::new();
+    let allocations = sqlx::query("SELECT project_id,amount_scaled FROM special_allocations")
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(database_error)?;
+    for row in allocations {
+        let total = totals
+            .entry(row.try_get("project_id").map_err(database_error)?)
+            .or_default();
+        total.0 = checked_add(
+            total.0,
+            Decimal::new(row.try_get("amount_scaled").map_err(database_error)?, 2),
+        )?;
+    }
+    let actuals = sqlx::query("SELECT m.source_special_project_id AS project_id,e.amount_scaled,e.effect FROM actual_entries e JOIN monthly_items m ON m.id=e.monthly_item_id WHERE m.source_special_project_id IS NOT NULL")
+        .fetch_all(&mut *connection).await.map_err(database_error)?;
+    for row in actuals {
+        let total = totals
+            .entry(row.try_get("project_id").map_err(database_error)?)
+            .or_default();
+        let amount = row.try_get("amount_scaled").map_err(database_error)?;
+        let effect: String = row.try_get("effect").map_err(database_error)?;
+        total.1 = Some(checked_add(
+            total.1.unwrap_or(Decimal::ZERO),
+            signed_decimal(amount, &effect),
+        )?);
+    }
+    projects
+        .iter()
+        .map(|row| {
+            let project = project_record_from_row(row)?;
+            let (allocated, actual) = totals.remove(&project.id.to_string()).unwrap_or_default();
+            project_summary(project, allocated, actual)
+        })
+        .collect()
+}
+
 async fn project_record_on(
     connection: &mut SqliteConnection,
     id: Uuid,
@@ -657,8 +697,12 @@ async fn project_record_on(
     .fetch_one(&mut *connection)
     .await
     .map_err(database_error)?;
+    project_record_from_row(&row)
+}
+
+fn project_record_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ProjectRecord, AppError> {
     Ok(ProjectRecord {
-        id,
+        id: persisted_uuid(&row.try_get::<String, _>("id").map_err(database_error)?)?,
         name: row.try_get("name").map_err(database_error)?,
         total_budget: persisted_amount(
             row.try_get("total_budget_scaled").map_err(database_error)?,
@@ -696,6 +740,18 @@ async fn project_dto_on(
         let effect: String = row.try_get("effect").map_err(database_error)?;
         actual = checked_add(actual, signed_decimal(amount, &effect))?;
     }
+    project_summary(
+        project,
+        allocated,
+        (!actual_rows.is_empty()).then_some(actual),
+    )
+}
+
+fn project_summary(
+    project: ProjectRecord,
+    allocated: Decimal,
+    actual: Option<Decimal>,
+) -> Result<SpecialProjectDto, AppError> {
     let total_budget = project.total_budget.as_decimal();
     Ok(SpecialProjectDto {
         id: project.id.to_string(),
@@ -703,8 +759,8 @@ async fn project_dto_on(
         total_budget: project.total_budget.decimal_string(),
         allocated_budget: money(allocated),
         unallocated_budget: money(checked_sub(total_budget, allocated)?),
-        actual_net_amount: (!actual_rows.is_empty()).then(|| money(actual)),
-        remaining_budget: money(checked_sub(total_budget, actual)?),
+        actual_net_amount: actual.map(money),
+        remaining_budget: money(checked_sub(total_budget, actual.unwrap_or(Decimal::ZERO))?),
         currency: project.currency.to_string(),
         archived: project.archived,
         note: project.note,

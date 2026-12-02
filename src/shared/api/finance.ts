@@ -231,6 +231,12 @@ export interface MonthAnalytics {
   important_variances: ProjectBreakdown[];
 }
 
+export type MonthSummary = Omit<MonthAnalytics, "projects" | "important_variances">;
+
+export interface HistorySummary {
+  months: MonthSummary[];
+}
+
 export interface HistoryAnalytics {
   months: MonthAnalytics[];
 }
@@ -269,6 +275,7 @@ export const queryKeys = {
   actualEntries: (monthlyItemId: string) => ["actual-entries", monthlyItemId] as const,
   monthAnalytics: (month: string) => ["month-analytics", month] as const,
   historyAnalytics: ["history-analytics"] as const,
+  historySummary: ["history-summary"] as const,
   budgetProjection: ["budget-projection"] as const,
   monthPreview: (month: string, overrides: RateOverrideInput[] = []) =>
     ["month-preview", month, overrides] as const,
@@ -486,4 +493,8 @@ export function getBudgetProjection(
   invokeCommand: Invoke = invoke,
 ): Promise<BudgetProjection> {
   return invokeCommand<BudgetProjection>("get_budget_projection");
+}
+
+export function getHistorySummary(invokeCommand: Invoke = invoke): Promise<HistorySummary> {
+  return invokeCommand<HistorySummary>("get_history_summary");
 }

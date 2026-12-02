@@ -4,7 +4,8 @@ use pfcm_domain::{Category, FlowType, MonthlyItem, MonthlyItemSource, SignedAmou
 use rust_decimal::{Decimal, RoundingStrategy};
 
 use super::dto::{
-    AmountComparisonDto, CategoryBreakdownDto, MonthAnalyticsDto, ProjectBreakdownDto,
+    AmountComparisonDto, CategoryBreakdownDto, MonthAnalyticsDto, MonthSummaryDto,
+    ProjectBreakdownDto,
 };
 
 const CATEGORIES: [Category; 5] = [
@@ -19,6 +20,23 @@ pub fn build_month_analytics(
     month: YearMonth,
     currency: &str,
     items: &[MonthlyItem],
+) -> MonthAnalyticsDto {
+    build_analytics(month, currency, items, true)
+}
+
+pub fn build_month_summary(
+    month: YearMonth,
+    currency: &str,
+    items: &[MonthlyItem],
+) -> MonthSummaryDto {
+    build_analytics(month, currency, items, false).into()
+}
+
+fn build_analytics(
+    month: YearMonth,
+    currency: &str,
+    items: &[MonthlyItem],
+    include_projects: bool,
 ) -> MonthAnalyticsDto {
     let planned_income = sum_planned(items, FlowType::Income);
     let planned_expense = sum_planned(items, FlowType::Expense);
@@ -80,6 +98,26 @@ pub fn build_month_analytics(
             }
         })
         .collect();
+
+    let mut report = MonthAnalyticsDto {
+        month: month.to_string(),
+        currency: currency.to_owned(),
+        total_item_count: u64::try_from(total_count).unwrap_or(u64::MAX),
+        planned_item_count: u64::try_from(planned_count).unwrap_or(u64::MAX),
+        income: comparison(planned_income, actual_income, true),
+        expense: comparison(planned_expense, actual_expense, false),
+        net_balance: comparison(planned_net, actual_net, true),
+        planned_savings_rate_percent: planned_savings_rate.map(format_percent),
+        actual_savings_rate_percent: actual_savings_rate.map(format_percent),
+        savings_rate_percentage_point_variance: savings_rate_variance.map(format_percent),
+        savings_rate_plan_completion_percent: savings_rate_plan_completion.map(format_percent),
+        categories,
+        projects: Vec::new(),
+        important_variances: Vec::new(),
+    };
+    if !include_projects {
+        return report;
+    }
 
     let mut planned_ranks = vec![0_u64; items.len()];
     let mut actual_ranks = vec![None; items.len()];
@@ -171,22 +209,9 @@ pub fn build_month_analytics(
     });
     important_variances.truncate(5);
 
-    MonthAnalyticsDto {
-        month: month.to_string(),
-        currency: currency.to_owned(),
-        total_item_count: u64::try_from(total_count).unwrap_or(u64::MAX),
-        planned_item_count: u64::try_from(planned_count).unwrap_or(u64::MAX),
-        income: comparison(planned_income, actual_income, true),
-        expense: comparison(planned_expense, actual_expense, false),
-        net_balance: comparison(planned_net, actual_net, true),
-        planned_savings_rate_percent: planned_savings_rate.map(format_percent),
-        actual_savings_rate_percent: actual_savings_rate.map(format_percent),
-        savings_rate_percentage_point_variance: savings_rate_variance.map(format_percent),
-        savings_rate_plan_completion_percent: savings_rate_plan_completion.map(format_percent),
-        categories,
-        projects,
-        important_variances,
-    }
+    report.projects = projects;
+    report.important_variances = important_variances;
+    report
 }
 
 fn sum_planned(items: &[MonthlyItem], flow_type: FlowType) -> Decimal {
@@ -207,7 +232,7 @@ fn sum_actual(items: &[MonthlyItem], flow_type: FlowType) -> Option<Decimal> {
 }
 
 fn savings_rate(income: Decimal, net_balance: Decimal) -> Option<Decimal> {
-    (!income.is_zero()).then(|| net_balance / income * Decimal::ONE_HUNDRED)
+    (income > Decimal::ZERO).then(|| net_balance / income * Decimal::ONE_HUNDRED)
 }
 
 fn comparison(
@@ -241,7 +266,7 @@ fn comparison(
 
 fn share_percent(value: Decimal, total: Option<Decimal>) -> Option<String> {
     total
-        .filter(|total| !total.is_zero())
+        .filter(|total| *total > Decimal::ZERO)
         .map(|total| format_percent(value / total * Decimal::ONE_HUNDRED))
 }
 
@@ -424,5 +449,61 @@ mod tests {
         assert_eq!(analytics.projects[0].variance_amount, None);
         assert_eq!(analytics.projects[0].variance_effect, "UNKNOWN");
         assert!(analytics.important_variances.is_empty());
+    }
+    #[test]
+    fn monthly_ratios_match_the_shared_annual_contract() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Case {
+            name: String,
+            income: Option<String>,
+            expense: Option<String>,
+            net: Option<String>,
+            savings: Option<String>,
+            income_share: Option<String>,
+            expense_share: Option<String>,
+        }
+        let cases: Vec<Case> = serde_json::from_str(include_str!(
+            "../../../src/test/fixtures/analytics-ratios.json"
+        ))
+        .unwrap();
+        for case in cases {
+            let items = [
+                item("income", Category::FixedIncome, "0", case.income.as_deref()),
+                item(
+                    "expense",
+                    Category::EssentialExpense,
+                    "0",
+                    case.expense.as_deref(),
+                ),
+            ];
+            let report = build_month_analytics(YearMonth::new(2026, 6).unwrap(), "CNY", &items);
+            assert_eq!(report.income.actual_to_date, case.income, "{}", case.name);
+            assert_eq!(report.expense.actual_to_date, case.expense, "{}", case.name);
+            assert_eq!(report.net_balance.actual_to_date, case.net, "{}", case.name);
+            assert_eq!(
+                report.actual_savings_rate_percent, case.savings,
+                "{}",
+                case.name
+            );
+            assert_eq!(
+                report.categories[0].actual_share_percent, case.income_share,
+                "{}",
+                case.name
+            );
+            assert_eq!(
+                report.categories[2].actual_share_percent, case.expense_share,
+                "{}",
+                case.name
+            );
+            for project in &report.projects {
+                let expected = if project.flow_type == "INCOME" {
+                    &case.income_share
+                } else {
+                    &case.expense_share
+                };
+                assert_eq!(&project.actual_share_percent, expected, "{}", case.name);
+            }
+        }
     }
 }

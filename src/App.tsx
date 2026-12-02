@@ -19,7 +19,7 @@ import {
   queryKeys,
   type Settings,
 } from "./shared/api/finance";
-import { describeError } from "./shared/formatting/errors";
+import { describeError, isAppError } from "./shared/formatting/errors";
 import { currencyName } from "./shared/formatting/finance";
 import { syncOfficialReferenceRates } from "./shared/api/referenceRateSync";
 import {
@@ -28,6 +28,14 @@ import {
   SoftwareUpdateRestartDialog,
 } from "./features/software-updates/SoftwareUpdateProvider";
 import { AutomaticEntryProvider } from "./features/automatic/AutomaticEntryProvider";
+import { DiagnosticDetails } from "./shared/components/DiagnosticDetails";
+import { SectionErrorBoundary } from "./shared/components/QueryState";
+import {
+  exitAfterStartupFailure,
+  getNativeStartupStatus,
+  nativeStartupQueryKey,
+  retryNativeStartup,
+} from "./shared/api/nativeStartup";
 
 const DashboardPage = lazy(() =>
   import("./features/dashboard/DashboardPage").then((module) => ({ default: module.DashboardPage })),
@@ -76,7 +84,7 @@ export function App() {
     <QueryClientProvider client={queryClient}>
       <HashRouter>
         <ApplicationErrorBoundary>
-          <AppBootstrap />
+          <NativeBootstrap />
         </ApplicationErrorBoundary>
       </HashRouter>
     </QueryClientProvider>
@@ -99,12 +107,87 @@ export class ApplicationErrorBoundary extends Component<
         <ApplicationFrameState
           tone="error"
           title="界面资源加载失败"
-          detail="请完全退出并重新打开 Aplena；如果问题持续，请保留当前数据库文件并停止继续操作。"
+          detail="可以重试显示；如果仍无法恢复，请重新打开 Aplena。"
+          action={<button className="button button-secondary" onClick={() => this.setState({ failed: false })} type="button">重试显示</button>}
         />
       );
     }
     return this.props.children;
   }
+}
+
+function NativeBootstrap() {
+  const client = useQueryClient();
+  const startup = useQuery({
+    queryKey: nativeStartupQueryKey,
+    queryFn: getNativeStartupStatus,
+    staleTime: Infinity,
+  });
+  const [retrying, setRetrying] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [locationCopyStatus, setLocationCopyStatus] = useState("");
+  if (startup.isPending) {
+    return <ApplicationFrameState title="正在打开本地账本" detail="正在检查账本版本与访问权限…" />;
+  }
+  if (startup.data?.ready) return <AppBootstrap />;
+  const diagnostic = startup.data?.diagnostic;
+  return (
+    <ApplicationFrameState
+      tone="error"
+      title="本地账本暂时无法打开"
+      detail={diagnostic
+        ? describeError({ error_code: diagnostic.error_code, message_key: "error.native_startup" })
+        : "无法连接启动服务，请重试或退出后重新打开应用。"}
+      action={
+        <>
+          <div className="form-actions">
+            <button
+              className="button button-primary"
+              disabled={retrying}
+              onClick={() => {
+                setRetrying(true);
+                setActionError("");
+                void retryNativeStartup()
+                  .then((status) => client.setQueryData(nativeStartupQueryKey, status))
+                  .catch(() => setActionError("重试未完成，请稍后再试或退出应用。"))
+                  .finally(() => setRetrying(false));
+              }}
+              type="button"
+            >{retrying ? "正在重试…" : "重试打开账本"}</button>
+            <button
+              className="button button-secondary"
+              disabled={retrying}
+              onClick={() => void exitAfterStartupFailure().catch(() => setActionError("无法退出，请使用系统菜单退出 Aplena。"))}
+              type="button"
+            >退出应用</button>
+          </div>
+          {actionError && <p role="alert">{actionError}</p>}
+          {startup.data?.data_location && (
+            <div>
+              <p>账本数据目录：<code style={{ overflowWrap: "anywhere" }}>{startup.data.data_location}</code></p>
+              <button
+                className="button button-secondary"
+                onClick={() => {
+                  const location = startup.data.data_location!;
+                  void (async () => {
+                    try {
+                      await navigator.clipboard.writeText(location);
+                      setLocationCopyStatus("数据位置已复制。");
+                    } catch {
+                      setLocationCopyStatus("无法访问剪贴板，请选择上方路径复制。");
+                    }
+                  })();
+                }}
+                type="button"
+              >复制数据位置</button>
+              {locationCopyStatus && <p role="status">{locationCopyStatus}</p>}
+            </div>
+          )}
+          {diagnostic && <DiagnosticDetails diagnostic={diagnostic} />}
+        </>
+      }
+    />
+  );
 }
 
 function AppBootstrap() {
@@ -119,11 +202,12 @@ function AppBootstrap() {
     return <ApplicationFrameState title="正在汇总财务数据" detail="正在检查本地数据库与计算规则…" />;
   }
   if (contractQuery.isError || settingsQuery.isError || startupQuery.isError) {
+    const error = contractQuery.error ?? settingsQuery.error ?? startupQuery.error;
     return (
       <ApplicationFrameState
         tone="error"
         title="本地财务服务暂不可用"
-        detail={describeError(contractQuery.error ?? settingsQuery.error ?? startupQuery.error)}
+        detail={isAppError(error) ? describeError(error) : "无法读取本地财务服务，请重试。"}
         action={
           <button
             className="button button-primary"
@@ -209,7 +293,13 @@ function AppLayout({ currentMonth, settings }: { currentMonth: string; settings:
 
 function AnimatedOutlet() {
   const location = useLocation();
-  return <div className="route-view" key={location.pathname}><Outlet /></div>;
+  return (
+    <div className="route-view" key={location.pathname}>
+      <SectionErrorBoundary resetKey={location.pathname} title="当前页面暂时无法显示">
+        <Outlet />
+      </SectionErrorBoundary>
+    </div>
+  );
 }
 
 function RouteScrollReset({ scrollContainerRef }: { scrollContainerRef: RefObject<HTMLElement | null> }) {

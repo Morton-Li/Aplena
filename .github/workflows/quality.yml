@@ -51,6 +51,9 @@ jobs:
       - name: Run frontend tests
         run: pnpm test
 
+      - name: Test release tooling
+        run: pnpm test:release
+
       - name: Build frontend
         run: pnpm build
 

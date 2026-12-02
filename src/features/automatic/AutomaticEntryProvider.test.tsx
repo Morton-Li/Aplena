@@ -7,7 +7,10 @@ import { getStartupStatus, queryKeys, type StartupStatus } from "../../shared/ap
 import { useAutomaticEntries } from "./AutomaticEntryContext";
 import { AutomaticEntryProvider } from "./AutomaticEntryProvider";
 
-vi.mock("../../shared/api/automatic", () => ({ checkAutomaticEntries: vi.fn() }));
+vi.mock("../../shared/api/automatic", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../shared/api/automatic")>(),
+  checkAutomaticEntries: vi.fn(),
+}));
 vi.mock("../../shared/api/finance", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../shared/api/finance")>(),
   getStartupStatus: vi.fn(),
@@ -61,8 +64,8 @@ describe("automatic entry foreground checks", () => {
     invalidate.mockClear();
     await act(async () => { window.dispatchEvent(new Event("focus")); });
     expect(client.getQueryData<StartupStatus>(queryKeys.startup)).toEqual(restored);
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["monthly-items"] });
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["month-analytics"] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["monthly-items", "2026-10"] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["month-analytics", "2026-10"] });
   });
 
   it("guards overlapping timer, focus and manual checks and refreshes the current month", async () => {
@@ -80,8 +83,8 @@ describe("automatic entry foreground checks", () => {
     expect(checkAutomaticEntries).toHaveBeenCalledTimes(1);
     await act(async () => complete(result));
     expect(client.getQueryData<StartupStatus>(queryKeys.startup)?.current_month).toBe("2026-11");
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["monthly-items"] });
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["special-project"] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["monthly-items", "2026-11"] });
+    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ["special-project"] });
     expect(screen.getByText("idle")).toBeInTheDocument();
     await act(async () => { vi.advanceTimersByTime(60_000); });
     expect(checkAutomaticEntries).toHaveBeenCalledTimes(2);
@@ -109,4 +112,43 @@ describe("automatic entry foreground checks", () => {
     expect(checkAutomaticEntries).toHaveBeenCalledTimes(2);
     expect(screen.queryByText("check failed")).not.toBeInTheDocument();
   });
+});
+
+it("does not reload financial queries for an unchanged foreground check", async () => {
+  vi.mocked(checkAutomaticEntries).mockResolvedValue({ ...result, checked_on: "2026-11-03", changed_months: [], initialized_context: false, created_count: 0 });
+  const { invalidate } = setup();
+  await act(async () => undefined);
+  invalidate.mockClear();
+  await act(async () => { vi.advanceTimersByTime(60_000); });
+  expect(invalidate).not.toHaveBeenCalled();
+  expect(screen.queryByText("check failed")).not.toBeInTheDocument();
+});
+
+it("refreshes committed financial changes even when the following startup read fails", async () => {
+  const unchanged: AutomaticEntryCheck = { ...result, checked_on: "2026-11-03", changed_months: [], initialized_context: false, created_count: 0 };
+  vi.mocked(checkAutomaticEntries)
+    .mockResolvedValueOnce(unchanged)
+    .mockResolvedValueOnce({ ...unchanged, changed_months: ["2026-11"], created_count: 1 })
+    .mockResolvedValue(unchanged);
+  const startup: StartupStatus = { current_month: "2026-11", initialization: null, error: null };
+  vi.mocked(getStartupStatus)
+    .mockResolvedValueOnce(startup)
+    .mockRejectedValueOnce(new Error("status unavailable"))
+    .mockResolvedValue(startup);
+  const { client, invalidate } = setup();
+  await act(async () => undefined);
+  invalidate.mockClear();
+
+  await act(async () => { vi.advanceTimersByTime(60_000); });
+  expect(screen.getByText("check failed")).toBeInTheDocument();
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.monthly("2026-11") });
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.monthAnalytics("2026-11") });
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.historySummary });
+  expect(client.getQueryData(queryKeys.startup)).toEqual(startup);
+
+  invalidate.mockClear();
+  await act(async () => { vi.advanceTimersByTime(60_000); });
+  expect(checkAutomaticEntries).toHaveBeenCalledTimes(3);
+  expect(invalidate).not.toHaveBeenCalled();
+  expect(screen.queryByText("check failed")).not.toBeInTheDocument();
 });

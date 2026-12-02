@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { SafeDiagnostic } from "./nativeStartup";
 
 export interface EnumOption {
   code: string;
@@ -17,6 +18,7 @@ export interface AppError {
   field?: string;
   message_key: string;
   params?: Record<string, string>;
+  diagnostic?: SafeDiagnostic;
 }
 
 export type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;

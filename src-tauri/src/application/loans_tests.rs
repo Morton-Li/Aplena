@@ -3,7 +3,7 @@ use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use super::{
-    loans::*,
+    loans::types::*,
     service::{FinanceService, current_natural_date},
 };
 use crate::{
@@ -1329,4 +1329,95 @@ async fn interest_overflow_does_not_hide_contracts_or_prevent_disabling_estimati
             .interest
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn batch_loan_summaries_match_details_across_a_large_mixed_ledger() {
+    let service = service().await;
+    let store = service.current_store().await;
+    let mut tx = store.pool().begin().await.unwrap();
+    let mut fixtures = Vec::new();
+    for index in 0..48 {
+        let id = Uuid::new_v4().to_string();
+        let version = Uuid::new_v4().to_string();
+        let variant = index % 4;
+        let archived = index % 8 == 4;
+        sqlx::query("INSERT INTO loans (id,name,counterparty,direction,currency_code,principal_scaled,started_on,opening_only,archived,created_at,updated_at) VALUES (?,?,?,?, 'CNY',240000,'2000-01-01',0,?,'2000-01-01','2000-01-01')")
+            .bind(&id).bind(format!("合同 {index}")).bind("对方")
+            .bind(if index % 2 == 0 { "BORROWED" } else { "LENT" }).bind(archived)
+            .execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO loan_schedule_versions (id,loan_id,frequency,interval_count,method,period_rate_percent,created_at) VALUES (?,?,'DAY',1,'MANUAL','0','2000-01-01')")
+            .bind(&version).bind(&id).execute(&mut *tx).await.unwrap();
+        for day in 0..24 {
+            let installment = Uuid::new_v4().to_string();
+            let date = format!("2000-01-{:02}", day + 2);
+            let (interest, fees) = if variant == 1 { (100, 50) } else { (0, 0) };
+            sqlx::query("INSERT INTO loan_installments (id,loan_id,version_id,position,due_on,principal_scaled,interest_scaled,fees_scaled,superseded) VALUES (?,?,?,?,?,10000,?,?,?)")
+                .bind(&installment).bind(&id).bind(&version).bind(day+1).bind(&date)
+                .bind(interest).bind(fees).bind(variant == 3).execute(&mut *tx).await.unwrap();
+            if variant == 0 || day < 12 {
+                let payment = Uuid::new_v4().to_string();
+                sqlx::query("INSERT INTO loan_payments (id,loan_id,occurred_on,principal_scaled,interest_scaled,fees_scaled,created_at,updated_at) VALUES (?,?,?,10000,?,?,'2000-01-01','2000-01-01')")
+                    .bind(&payment).bind(&id).bind(&date).bind(interest).bind(fees)
+                    .execute(&mut *tx).await.unwrap();
+                sqlx::query("INSERT INTO loan_payment_allocations (id,payment_id,installment_id,principal_scaled,interest_scaled,fees_scaled) VALUES (?,?,?,10000,?,?)")
+                    .bind(Uuid::new_v4().to_string()).bind(&payment).bind(&installment).bind(interest).bind(fees)
+                    .execute(&mut *tx).await.unwrap();
+            }
+        }
+        if variant == 2 {
+            sqlx::query("INSERT INTO loan_advances (id,loan_id,occurred_on,principal_scaled,created_at,updated_at) VALUES (?,?,'2000-01-01',120000,'2000-01-01','2000-01-01')")
+                .bind(Uuid::new_v4().to_string()).bind(&id).execute(&mut *tx).await.unwrap();
+        }
+        if variant == 3 {
+            let replacement = Uuid::new_v4().to_string();
+            sqlx::query("INSERT INTO loan_schedule_versions (id,loan_id,frequency,interval_count,method,period_rate_percent,created_at) VALUES (?,?,'DAY',1,'MANUAL','0','2000-02-01')")
+                .bind(&replacement).bind(&id).execute(&mut *tx).await.unwrap();
+            for day in 0..12 {
+                sqlx::query("INSERT INTO loan_installments (id,loan_id,version_id,position,due_on,principal_scaled,interest_scaled,fees_scaled) VALUES (?,?,?,?,?,10000,0,0)")
+                    .bind(Uuid::new_v4().to_string()).bind(&id).bind(&replacement).bind(day+1)
+                    .bind(format!("2000-02-{:02}",day+1)).execute(&mut *tx).await.unwrap();
+            }
+        }
+        if index % 8 == 0 || variant == 2 {
+            sqlx::query("INSERT INTO loan_interest_rules (loan_id,mode,frequency,rate_percent,fixed_amount_scaled,started_on) VALUES (?,?,?,?,0,'2000-01-01')")
+                .bind(&id).bind(if variant == 2 { "COMPOUND" } else { "SIMPLE" })
+                .bind(if variant == 2 { "DAY" } else { "MONTH" })
+                .bind(if variant == 2 { "100" } else { "1" }).execute(&mut *tx).await.unwrap();
+        }
+        fixtures.push((id, variant, archived));
+    }
+    tx.commit().await.unwrap();
+    let summaries = service.list_loans().await.unwrap();
+    assert_eq!(summaries.len(), 48);
+    assert!(
+        summaries
+            .windows(2)
+            .all(|pair| !pair[0].archived || pair[1].archived)
+    );
+    for (id, variant, archived) in fixtures {
+        let summary = summaries.iter().find(|loan| loan.id == id).unwrap();
+        let detail = service.get_loan(id).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(summary).unwrap(),
+            serde_json::to_value(&detail.loan).unwrap()
+        );
+        assert_eq!(
+            summary.remaining_principal,
+            match variant {
+                0 => "0.00",
+                2 => "2400.00",
+                _ => "1200.00",
+            }
+        );
+        assert_eq!(summary.plan_review_required, variant == 2);
+        assert_eq!(summary.status, if archived { "SETTLED" } else { "ACTIVE" });
+        assert_eq!(detail.payments.len(), if variant == 0 { 24 } else { 12 });
+        assert!(
+            detail
+                .payments
+                .iter()
+                .all(|payment| payment.allocations.len() == 1)
+        );
+    }
 }
