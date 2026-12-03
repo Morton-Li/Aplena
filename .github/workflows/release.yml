@@ -410,40 +410,9 @@ jobs:
           --repository "$GITHUB_REPOSITORY"
           --include-manifest false
 
-      - name: Refuse to overwrite a published release
-        shell: bash
-        run: |
-          set -euo pipefail
-          existing_json="$RUNNER_TEMP/existing-release.json"
-          existing_error="$RUNNER_TEMP/existing-release.error"
-          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$existing_json" 2> "$existing_error"; then
-            node -e '
-              const fs = require("node:fs");
-              const release = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-              if (release.draft !== true || release.prerelease !== false) {
-                throw new Error("An existing non-draft or prerelease release must not be overwritten");
-              }
-            ' "$existing_json"
-          elif ! grep -q 'HTTP 404' "$existing_error"; then
-            cat "$existing_error"
-            exit 1
-          fi
-
       - name: Create or update draft with binary assets
         id: draft
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64
-        with:
-          name: ${{ needs.metadata.outputs.display_version }}
-          tag_name: ${{ needs.metadata.outputs.display_version }}
-          draft: true
-          prerelease: false
-          generate_release_notes: true
-          files: |
-            release/*.dmg
-            release/*.app.tar.gz
-            release/*.app.tar.gz.sig
-          fail_on_unmatched_files: true
-          preserve_order: true
+        run: node .github/scripts/github-release.mjs prepare
 
       - name: Generate deterministic latest.json from draft notes
         shell: bash
@@ -475,13 +444,9 @@ jobs:
             --include-manifest true
 
       - name: Add latest.json to the draft
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64
-        with:
-          tag_name: ${{ needs.metadata.outputs.display_version }}
-          draft: true
-          prerelease: false
-          files: release/latest.json
-          fail_on_unmatched_files: true
+        env:
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        run: node .github/scripts/github-release.mjs upload-manifest
 
       - name: Verify remote draft asset set and digests
         shell: bash
@@ -524,12 +489,9 @@ jobs:
             --expect-draft true
 
       - name: Publish the verified draft
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64
-        with:
-          tag_name: ${{ needs.metadata.outputs.display_version }}
-          draft: false
-          prerelease: false
-          make_latest: true
+        env:
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        run: node .github/scripts/github-release.mjs publish
 
       - name: Verify the published latest endpoint
         shell: bash
