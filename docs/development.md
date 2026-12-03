@@ -74,7 +74,7 @@ cargo test --workspace --locked
 
 ## CI 与产物边界
 
-[质量工作流](../.github/workflows/quality.yml) 在推送到 `develop`、面向 `develop` 或 `main` 的 PR 上运行前端和 Rust 门禁，权限为 `contents: read`。它不执行 `pnpm test:release`、依赖审计、原生 UI 冒烟或 DMG 打包。
+[质量工作流](../.github/workflows/quality.yml) 在推送到 `develop`、面向 `develop` 或 `main` 的 PR 上运行前端、发行脚本和 Rust 门禁，权限为 `contents: read`。它不执行依赖审计、原生 UI 冒烟或 DMG 打包。
 
 [发行工作流](../.github/workflows/release.yml) 区分以下触发：
 
@@ -135,11 +135,13 @@ Updater 使用独立的 minisign 密钥。严格标签需在 `codesign` environm
 3. 两个矩阵任务验证 `.app` 的 Bundle ID、版本、单一架构、代码签名/证书指纹、唯一 DMG，并执行 `hdiutil verify`。
 4. 正式 updater 归档通过真实验签，解开后对归档中实际安装的 `.app` 再作同等验证。
 5. 聚合任务要求恰好两份 DMG、两份 `.app.tar.gz`、两份 `.sig`，拒绝覆盖已公开或预发布的同标签 Release。
-6. 创建或复用草稿，用草稿说明、标签提交时间与两份签名确定性生成 `latest.json`；平台键固定为 `darwin-aarch64`、`darwin-x86_64`，URL 指向精确标签。
+6. 分页检查同标签 Release；已发布、预发布或多个草稿均停止，只有唯一正式草稿可以复用。由 [.github/scripts/github-release.mjs](../.github/scripts/github-release.mjs) 创建或复用后，上传附件、上传 `latest.json` 和最终发布始终绑定同一个 release ID，不通过标签重新查找草稿。用草稿说明、标签提交时间与两份签名确定性生成 `latest.json`；平台键固定为 `darwin-aarch64`、`darwin-x86_64`，URL 指向精确标签。
 7. 七份资产上传后检查远端名称集合、上传状态、大小、SHA-256 digest，并逐份下载与本地字节比较；前置检查失败则不公开草稿。
 8. 公开并设为最新稳定版后，复核 Release 元数据、latest Release 身份和 `/releases/latest/download/latest.json` 的逐字节一致性。此最后检查发生在公开之后，失败不能被描述为“未发布”。
 
 仓库中存在工作流不等于本次发行成功。完成证据应指向本次提交、Actions run、Release 和资产校验结果；测试通过、打包通过、远程发行和实际安装分别记录。
+
+同版本发行失败后，如需修复代码再重试，先确认该版本尚未公开，处理重复草稿并将标签移动到包含修复的 `main` 提交，再由新的标签推送触发正式流水线。重跑旧 Actions run 仍使用旧提交和旧工作流；`workflow_dispatch` 生成开发包，也不能代替正式标签触发。
 
 ## 旧开发数据库的受控换轨
 
