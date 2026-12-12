@@ -1,13 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
-import { entryRateInput, entryRateSnapshot, type EntryRateSnapshot } from "../../shared/api/entryRateSnapshot";
+import { entryRateInput } from "../../shared/api/entryRateSnapshot";
 import {
   createActualEntry,
   createManualMonthlyItem,
   getStartupStatus,
-  importReferenceRates,
   initializeMonth,
   listExchangeRates,
   listMonthlyItems,
@@ -15,20 +14,15 @@ import {
   queryKeys,
   updateActualEntry,
   type ActualEntry,
+  type ActualEntryInput,
   type ExchangeRate,
   type MonthPreview,
   type MonthlyItem,
-  type RateOverrideInput,
+  type StartupStatus,
 } from "../../shared/api/finance";
-import {
-  deriveReferenceRate,
-  fetchEcbReferenceRates,
-  isReferenceRateStale,
-  SUPPORTED_CURRENCIES,
-} from "../../shared/api/referenceRates";
 import { getDomainContract } from "../../shared/api/domain";
-import { describeError } from "../../shared/formatting/errors";
-import { currencyName, formatEntryRateSource, formatExchangeRate, formatMoney, isValidMonth, monthLabel } from "../../shared/formatting/finance";
+import { describeError, isAppError } from "../../shared/formatting/errors";
+import { isValidMonth, monthLabel } from "../../shared/formatting/finance";
 import { Dialog } from "../../shared/components/Dialog";
 import { EmptyState } from "../../shared/components/EmptyState";
 import { Select } from "../../shared/components/Select";
@@ -38,27 +32,48 @@ import { refreshFinancialQueries } from "../automatic/refreshFinancialQueries";
 import { MonthlyDetailDrawer } from "./MonthlyDetailDrawer";
 import { MonthlyWorkspace } from "./MonthlyWorkspaceView";
 import {
+  canAddMonthlyEntry,
   defaultActualEntryDate,
   defaultMonthlyWorkspaceFilters,
   filterAndSortMonthlyItems,
   type MonthlyWorkspaceFilters,
 } from "./monthlyWorkspace";
-import {
-  evaluateAmountExpression,
-  type AmountExpressionError,
-} from "./amountExpression";
+import { EntryMoneyFields } from "./EntryMoneyFields";
+import { useEntryMoney } from "./useEntryMoney";
 
 type EntryDialogRequest = { item: MonthlyItem; existing?: ActualEntry } | null;
 
+type WorkspaceDialog =
+  | { kind: "category" | "initialize"; month: string }
+  | { kind: "detail"; month: string; id: string };
+
 export function MonthlyPage() {
+  const [searchParams] = useSearchParams();
+  const startup = useQuery({ queryKey: queryKeys.startup, queryFn: () => getStartupStatus() });
+  if (!startup.data) {
+    return startup.isError
+      ? <QueryErrorState error={startup.error} retrying={startup.isFetching} onRetry={() => void startup.refetch()} />
+      : <section className="state-card">正在读取本月…</section>;
+  }
+  return <MonthlyWorkspacePage key={searchParams.toString()} startup={startup.data} />;
+}
+
+function MonthlyWorkspacePage({ startup }: { startup: StartupStatus }) {
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
-  const startupQuery = useQuery({ queryKey: queryKeys.startup, queryFn: () => getStartupStatus() });
   const ratesQuery = useQuery({ queryKey: queryKeys.rates, queryFn: () => listExchangeRates() });
-  const [previewOverrides, setPreviewOverrides] = useState<RateOverrideInput[]>([]);
-  const currentMonth = startupQuery.data?.current_month ?? "";
+  const currentMonth = startup.current_month;
   const requestedMonth = searchParams.get("month");
-  const month = isValidMonth(requestedMonth) ? requestedMonth : currentMonth;
+  const pageMonth = isValidMonth(requestedMonth) ? requestedMonth : currentMonth;
+  const [dialog, setDialog] = useState<WorkspaceDialog | null>(() => {
+    const id = searchParams.get("item");
+    return id ? { kind: "detail", month: pageMonth, id } : null;
+  });
+  // A startup refresh may advance the calendar while a draft is open.
+  const month = dialog?.month ?? pageMonth;
+  const selectedItemId = dialog?.kind === "detail" ? dialog.id : null;
+  const openCategory = () => setDialog({ kind: "category", month });
+  const openDetail = (id: string) => setDialog({ kind: "detail", month, id });
   const isCurrentMonth = month === currentMonth;
   const isHistoricalMonth = Boolean(currentMonth && month < currentMonth);
   const itemsQuery = useQuery({
@@ -67,25 +82,27 @@ export function MonthlyPage() {
     enabled: Boolean(month),
   });
   const previewQuery = useQuery({
-    queryKey: queryKeys.monthPreview(month, previewOverrides),
-    queryFn: () => previewMonth({ month, rateOverrides: previewOverrides }),
+    queryKey: queryKeys.monthPreview(month),
+    queryFn: () => previewMonth({ month }),
     enabled: Boolean(month),
   });
-  const [initializing, setInitializing] = useState(false);
   const [filters, setFilters] = useState<MonthlyWorkspaceFilters>(defaultMonthlyWorkspaceFilters);
-  const [selectedItemId, setSelectedItemId] = useState<string | null>(() => searchParams.get("item"));
-  const [creatingTemporaryCategory, setCreatingTemporaryCategory] = useState(false);
   const [entryDialog, setEntryDialog] = useState<EntryDialogRequest>(null);
 
   const invalidateMonth = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: queryKeys.startup }),
-      refreshFinancialQueries(queryClient),
+      refreshFinancialQueries(queryClient, { kind: "monthly", month }),
     ]);
   };
   const items = useMemo(() => itemsQuery.data ?? [], [itemsQuery.data]);
   const visibleItems = useMemo(() => filterAndSortMonthlyItems(items, filters), [filters, items]);
   const selectedItem = items.find((item) => item.id === selectedItemId) ?? null;
+
+  const rateWarning = ratesQuery.isError
+    ? <QueryErrorState error={ratesQuery.error} title="汇率暂时无法读取" retrying={ratesQuery.isFetching} onRetry={() => void ratesQuery.refetch()} />
+    : null;
+  const conflicts = previewQuery.data?.items.filter((item) => item.status === "CONFLICT") ?? [];
 
   return (
     <div className="monthly-page">
@@ -98,30 +115,34 @@ export function MonthlyPage() {
             ? "按实际归属月份补录、编辑或删除条目；计划快照仍保持冻结。"
             : "查看预算类目、补充临时类目并记录实际收支。"}</p>
         </div>
-        <div className="header-actions"><button className="button button-primary" type="button" onClick={() => setCreatingTemporaryCategory(true)}>添加临时类目</button></div>
+        <div className="header-actions"><button className="button button-primary" type="button" onClick={openCategory}>添加临时类目</button></div>
       </header>
 
-      {startupQuery.data?.error && (
+      {startup.error && (
         <div className="inline-error" role="alert">
-          当前自然月自动初始化失败：{describeError(startupQuery.data.error)}
+          当前自然月自动初始化失败：{describeError(startup.error)}
         </div>
       )}
-      {startupQuery.data?.initialization && startupQuery.data.initialization.created_count > 0 && isCurrentMonth && (
+      {startup.initialization && startup.initialization.created_count > 0 && isCurrentMonth && (
         <div className="success-banner" role="status">
-          当前月已自动检查：新增 {startupQuery.data.initialization.created_count} 项，保留 {startupQuery.data.initialization.skipped_existing_count} 项。
+          当前月已自动检查：新增 {startup.initialization.created_count} 项，保留 {startup.initialization.skipped_existing_count} 项。
         </div>
       )}
 
       <AutomaticEntryNotices month={month} currentMonth={currentMonth} />
 
-      {ratesQuery.isError && <QueryErrorState error={ratesQuery.error} title="汇率暂时无法读取" retrying={ratesQuery.isFetching} onRetry={() => void ratesQuery.refetch()} />}
-      {(initializing || entryDialog) && !ratesQuery.data && ratesQuery.isPending && <p className="state-card" role="status">正在读取录入所需的汇率…</p>}
+      {!dialog && rateWarning}
+      {conflicts.length > 0 && (
+        <div className="inline-error" role="alert">
+          「{conflicts.map((item) => item.name).join("、")}」的规则与已有实际记录的分类或收支方向冲突。请先核对规则，再补齐该月预算。
+        </div>
+      )}
 
-      {previewQuery.data && (previewQuery.data.candidate_count > 0 || previewQuery.data.missing_currencies.length > 0) && (
+      {conflicts.length === 0 && previewQuery.data && (previewQuery.data.candidate_count > 0 || previewQuery.data.missing_currencies.length > 0) && (
         <MonthContext
           preview={previewQuery.data}
           hasItems={(itemsQuery.data?.length ?? 0) > 0}
-          onInitialize={() => setInitializing(true)}
+          onInitialize={() => setDialog({ kind: "initialize", month })}
         />
       )}
       {(itemsQuery.isError || previewQuery.isError) && (
@@ -135,44 +156,62 @@ export function MonthlyPage() {
           items={itemsQuery.data}
           month={isHistoricalMonth ? month : undefined}
           onFiltersChange={setFilters}
-          onSelectItem={setSelectedItemId}
+          onSelectItem={openDetail}
           selectedItemId={selectedItemId}
           visibleItems={visibleItems}
         />
       )}
 
       {itemsQuery.data?.length === 0 && previewQuery.data?.candidate_count === 0 && previewQuery.data.missing_currencies.length === 0 && (
-        <EmptyState eyebrow="该月还没有数据" title="先添加一个临时类目" description={`临时类目只属于 ${month}，创建后可在详情中记录收入、支出、退款或冲减。`} action={<div className="empty-actions"><button className="button button-primary" type="button" onClick={() => setCreatingTemporaryCategory(true)}>添加临时类目</button>{isCurrentMonth && <Link className="button button-secondary" to="/goals">配置下月预算（可选）</Link>}</div>} />
+        <EmptyState eyebrow="该月还没有数据" title="先添加一个临时类目" description={`临时类目只属于 ${month}，创建后可在详情中记录收入、支出、退款或冲减。`} action={<div className="empty-actions"><button className="button button-primary" type="button" onClick={openCategory}>添加临时类目</button>{isCurrentMonth && <Link className="button button-secondary" to="/goals">配置下月预算（可选）</Link>}</div>} />
       )}
 
-      {initializing && previewQuery.data && ratesQuery.data && (
+      {dialog?.kind === "initialize" && previewQuery.data && (
         <InitializationDialog
           month={month}
           preview={previewQuery.data}
-          rates={ratesQuery.data}
+          rates={ratesQuery.data ?? []}
+          rateWarning={rateWarning}
           hasItems={items.length > 0}
-          onClose={() => setInitializing(false)}
-          onInitialized={async (overrides) => {
-            setPreviewOverrides(overrides);
-            setInitializing(false);
+          onClose={() => setDialog(null)}
+          onInitialized={async () => {
+            setDialog(null);
             await invalidateMonth();
           }}
         />
       )}
-      {creatingTemporaryCategory && (
+      {dialog?.kind === "category" && (
         <TemporaryCategoryDialog
           month={month}
-          onClose={() => setCreatingTemporaryCategory(false)}
+          pageMonth={pageMonth}
+          onSwitchMonth={() => setDialog({ kind: "category", month: pageMonth })}
+          onClose={() => setDialog(null)}
           onCreated={async (item) => {
-            setCreatingTemporaryCategory(false);
-            setSelectedItemId(item.id);
+            openDetail(item.id);
             await invalidateMonth();
           }}
         />
       )}
-      {entryDialog && ratesQuery.data && (
+      {selectedItem && (
+        <MonthlyDetailDrawer
+          entryDialogOpen={Boolean(entryDialog)}
+          rateWarning={rateWarning}
+          item={selectedItem}
+          key={selectedItem.id}
+          onAddEntry={(item) => { if (canAddMonthlyEntry(item)) setEntryDialog({ item }); }}
+          onClose={() => { setEntryDialog(null); setDialog(null); }}
+          onDeleted={async () => {
+            setDialog(null);
+            await invalidateMonth();
+          }}
+          onEditEntry={(item, existing) => setEntryDialog({ item, existing })}
+          onSaved={invalidateMonth}
+        />
+      )}
+      {entryDialog && (
         <EntryDialog
-          rates={ratesQuery.data}
+          rates={ratesQuery.data ?? []}
+          rateWarning={rateWarning}
           existing={entryDialog.existing}
           item={entryDialog.item}
           onClose={() => setEntryDialog(null)}
@@ -180,21 +219,6 @@ export function MonthlyPage() {
             setEntryDialog(null);
             await invalidateMonth();
           }}
-        />
-      )}
-      {selectedItem && (
-        <MonthlyDetailDrawer
-          entryDialogOpen={Boolean(entryDialog && ratesQuery.data)}
-          item={selectedItem}
-          key={selectedItem.id}
-          onAddEntry={(item) => setEntryDialog({ item })}
-          onClose={() => setSelectedItemId(null)}
-          onDeleted={async () => {
-            setSelectedItemId(null);
-            await invalidateMonth();
-          }}
-          onEditEntry={(item, existing) => setEntryDialog({ item, existing })}
-          onSaved={invalidateMonth}
         />
       )}
     </div>
@@ -227,8 +251,10 @@ function MonthContext({ preview, hasItems, onInitialize }: { preview: MonthPrevi
   );
 }
 
-function TemporaryCategoryDialog({ month, onClose, onCreated }: {
+function TemporaryCategoryDialog({ month, pageMonth, onSwitchMonth, onClose, onCreated }: {
   month: string;
+  pageMonth: string;
+  onSwitchMonth: () => void;
   onClose: () => void;
   onCreated: (item: MonthlyItem) => Promise<void>;
 }) {
@@ -236,6 +262,7 @@ function TemporaryCategoryDialog({ month, onClose, onCreated }: {
   const [name, setName] = useState("");
   const [category, setCategory] = useState("ESSENTIAL_EXPENSE");
   const [note, setNote] = useState("");
+  const creating = useRef(false);
   const mutation = useMutation({
     mutationFn: () => createManualMonthlyItem({
       name: name.trim(),
@@ -244,18 +271,31 @@ function TemporaryCategoryDialog({ month, onClose, onCreated }: {
       note: note.trim() || undefined,
     }),
     onSuccess: onCreated,
+    onSettled: () => { creating.current = false; },
   });
+  const create = () => {
+    if (creating.current || !name.trim() || !category) return;
+    creating.current = true;
+    mutation.mutate();
+  };
+  const close = () => { if (!creating.current) onClose(); };
 
   return <Dialog
     className="temporary-category-dialog"
-    eyebrow="本月非预算类目"
+    eyebrow={month}
     title="添加临时类目"
-    onClose={() => { if (!mutation.isPending) onClose(); }}
+    onClose={close}
     footer={<>
-      <button className="button button-quiet" disabled={mutation.isPending} type="button" onClick={onClose}>取消</button>
-      <button className="button button-primary" disabled={mutation.isPending || !name.trim() || !category} type="button" onClick={() => mutation.mutate()}>{mutation.isPending ? "创建中…" : "创建临时类目"}</button>
+      <button className="button button-quiet" disabled={mutation.isPending} type="button" onClick={close}>取消</button>
+      <button className="button button-primary" disabled={mutation.isPending || !name.trim() || !category} type="button" onClick={create}>{mutation.isPending ? "创建中…" : "创建临时类目"}</button>
     </>}
   >
+    {month !== pageMonth && (
+      <div className="notice notice-warning" role="status">
+        当前月份已切换到 {pageMonth}。继续创建将保存到原月份 {month}。
+        <button type="button" className="text-button" disabled={mutation.isPending} onClick={onSwitchMonth}>改为 {pageMonth}</button>
+      </div>
+    )}
     <p className="dialog-intro">临时类目只属于 {month}，不进入周期预算；创建后可在项目详情中添加实际条目，也可连同其条目一起删除。</p>
     <fieldset className="form-fields" disabled={mutation.isPending}>
     <label>类目名称<input autoFocus data-dialog-initial-focus placeholder="例如：临时维修、一次性奖金" value={name} onChange={(event) => setName(event.target.value)} /></label>
@@ -266,124 +306,73 @@ function TemporaryCategoryDialog({ month, onClose, onCreated }: {
   </Dialog>;
 }
 
-function EntryDialog({ rates, item, existing, onClose, onSaved }: { rates: ExchangeRate[]; item: MonthlyItem; existing?: ActualEntry; onClose: () => void; onSaved: () => Promise<void> }) {
-  const queryClient = useQueryClient();
-  const month = item.month;
-  const flow = item.flow_type;
+function EntryDialog({ rates, rateWarning, item, existing, onClose, onSaved }: {
+  rates: ExchangeRate[];
+  rateWarning: ReactNode;
+  item: MonthlyItem;
+  existing?: ActualEntry;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const { month, flow_type: flow } = item;
   const [occurredOn, setOccurredOn] = useState(existing?.occurred_on ?? defaultActualEntryDate(month));
   const [effect, setEffect] = useState<"INCREASE" | "DECREASE">(existing?.effect ?? "INCREASE");
-  const baseCurrency = item.currency;
-  const [currency, setCurrency] = useState(existing?.source_currency ?? baseCurrency);
-  const referenceQuery = useQuery({
-    queryKey: ["ecb-reference-rates"],
-    queryFn: () => fetchEcbReferenceRates(),
-    enabled: !existing && currency !== baseCurrency,
-    retry: false,
-    staleTime: 0,
-  });
-  const [amount, setAmount] = useState(existing?.source_amount ?? "");
+  const money = useEntryMoney(item.currency, occurredOn, rates, existing);
   const [saveAttempted, setSaveAttempted] = useState(false);
   const [note, setNote] = useState(existing?.note ?? "");
   const [detailGroup, setDetailGroup] = useState(existing?.detail_group ?? "");
   const savingEntry = useRef(false);
-  const cachedSnapshot = entryRateSnapshot(currency, baseCurrency, occurredOn, rates, existing);
-  const officialRate = useMemo(
-    () => deriveReferenceRate(referenceQuery.data ?? [], currency, baseCurrency),
-    [baseCurrency, currency, referenceQuery.data],
-  );
-  const ratePreview: EntryRateSnapshot | null = !existing && currency !== baseCurrency && officialRate && !referenceQuery.isError
-    ? { ...officialRate, source: "ECB_REFERENCE" }
-    : cachedSnapshot;
-  const currencyOptions = useMemo(() => Array.from(new Set([
-    baseCurrency,
-    ...SUPPORTED_CURRENCIES,
-    ...rates.map((rate) => rate.currency),
-    ...(referenceQuery.data ?? []).map((rate) => rate.currency),
-  ])).sort().map((code) => ({ value: code, label: currencyName(code), description: code })), [baseCurrency, rates, referenceQuery.data]);
-  const amountEvaluation = evaluateAmountExpression(amount);
-  const amountIsInvalid = !amountEvaluation.ok;
-  const amountUsesOperators = /[+\-*/×÷()（）]/.test(amount);
   const mutation = useMutation({
-    mutationFn: async (resolvedAmount: string) => {
-      let exchangeRate = cachedSnapshot;
-      if (!existing && currency !== baseCurrency) {
-        try {
-          const refreshed = await referenceQuery.refetch();
-          if (refreshed.error) throw refreshed.error;
-          const observations = refreshed.data ?? await fetchEcbReferenceRates();
-          const updatedRates = await importReferenceRates({ observations, currencies: [currency] });
-          queryClient.setQueryData(queryKeys.rates, updatedRates);
-          exchangeRate = entryRateSnapshot(currency, baseCurrency, occurredOn, updatedRates) ?? exchangeRate;
-        } catch (error) {
-          if (!exchangeRate) throw error;
-        }
-      }
-      if (!exchangeRate) throw new Error(`缺少 ${currency} 可用汇率，请先更新官方汇率。`);
-      const input = {
-        id: existing?.id,
-        monthlyItemId: item.id,
-        occurredOn,
-        effect,
-        amount: resolvedAmount,
-        currency,
-        ...entryRateInput(exchangeRate),
-        note: note.trim() || undefined,
-        detailGroup: detailGroup.trim() || undefined,
-      };
-      return existing ? updateActualEntry({ ...input, id: existing.id }) : createActualEntry(input);
-    },
+    mutationFn: (input: ActualEntryInput) => existing
+      ? updateActualEntry({ ...input, id: existing.id })
+      : createActualEntry(input),
     onSuccess: onSaved,
     onSettled: () => { savingEntry.current = false; },
   });
+  const busy = mutation.isPending || money.manual.isPending;
   const increaseLabel = flow === "EXPENSE" ? "支出" : "收入";
   const decreaseLabel = flow === "EXPENSE" ? "退款" : "冲减";
   const entryLabel = flow === "EXPENSE" ? "支出或退款" : "收入或冲减";
+  const lastDate = month + "-" + new Date(Number(month.slice(0,4)), Number(month.slice(5,7)), 0).getDate();
+  const dateValid = occurredOn >= month + "-01" && occurredOn <= lastDate;
   const saveEntry = () => {
-    if (savingEntry.current) return;
+    if (savingEntry.current || !money.canSubmit || !money.snapshot) return;
     setSaveAttempted(true);
-    if (amountEvaluation.ok) {
-      savingEntry.current = true;
-      mutation.mutate(amountEvaluation.amount);
-    }
+    if (!dateValid || !money.evaluation.ok) return;
+    savingEntry.current = true;
+    mutation.mutate({
+      monthlyItemId: item.id,
+      occurredOn,
+      effect,
+      amount: money.evaluation.amount,
+      currency: money.currency,
+      ...entryRateInput(money.snapshot),
+      note: note.trim() || undefined,
+      detailGroup: detailGroup.trim() || undefined,
+    });
   };
+  const close = () => { if (!savingEntry.current && !money.manual.isPending) onClose(); };
   return <Dialog
     className="entry-dialog"
     eyebrow={item.item_name}
-    title={existing ? `编辑${entryLabel}` : `添加${entryLabel}`}
-    onClose={() => { if (!savingEntry.current) onClose(); }}
-    footer={<><button className="button button-quiet" disabled={mutation.isPending} type="button" onClick={() => { if (!savingEntry.current) onClose(); }}>取消</button><button className="button button-primary" disabled={mutation.isPending} type="button" onClick={saveEntry}>{mutation.isPending ? "保存中…" : "保存条目"}</button></>}
+    title={(existing ? "编辑" : "添加") + entryLabel}
+    onClose={close}
+    footer={<>
+      <button className="button button-quiet" disabled={busy} type="button" onClick={close}>取消</button>
+      <button className="button button-primary" disabled={busy || !money.canSubmit} type="button" onClick={saveEntry}>{mutation.isPending ? "保存中…" : "保存条目"}</button>
+    </>}
   >
-    <fieldset className="form-fields" disabled={mutation.isPending}>
-    <div className="entry-detail-grid">
-      <label>日期<input type="date" min={`${month}-01`} max={`${month}-${new Date(Number(month.slice(0,4)), Number(month.slice(5,7)), 0).getDate()}`} value={occurredOn} onChange={(event) => setOccurredOn(event.target.value)} /></label>
-      <label>类型<Select ariaLabel="类型" value={effect} onChange={(value) => setEffect(value as "INCREASE" | "DECREASE")} options={[{ value: "INCREASE", label: increaseLabel }, { value: "DECREASE", label: decreaseLabel }]} /></label>
-    </div>
-    <div className="entry-money-grid">
-      <label>币种<Select ariaLabel="实际条目币种" disabled={Boolean(existing)} value={currency} onChange={setCurrency} options={currencyOptions} /></label>
-      <label>
-        原币金额
-        <input autoFocus data-dialog-initial-focus aria-label="原币金额" aria-invalid={(saveAttempted && amountIsInvalid) || undefined} inputMode="text" maxLength={120} placeholder="例如 120+35.50" spellCheck={false} value={amount} onChange={(event) => setAmount(event.target.value)} />
-        {amountUsesOperators && amountEvaluation.ok
-          ? <small>计算结果：{formatMoney(amountEvaluation.amount, currency)}；保存时仅记录结果。</small>
-          : <small>支持 +、−、×、÷ 和括号；保存时仅记录计算结果。</small>}
-        {saveAttempted && !amountEvaluation.ok && <em role="alert">{amountExpressionErrorMessage(amountEvaluation.error)}</em>}
-      </label>
-    </div>
-    {currency !== baseCurrency && (
-      <div className="entry-rate-snapshot" aria-live="polite">
-        <span>本次换算基准</span>
-        {ratePreview ? <>
-          <strong>1 {currency} = {formatExchangeRate(ratePreview.rate)} {baseCurrency}</strong>
-          <small>
-            {formatEntryRateSource(ratePreview.source, ratePreview.observedOn, ratePreview.rebasedFromCurrency, ratePreview.rebasedOn)}
-            {ratePreview.source === "ECB_REFERENCE" && isReferenceRateStale(ratePreview.observedOn) && " · 数据日期较早"}
-            {existing ? " · 编辑仍沿用原快照" : " · 保存后固定"}
-          </small>
-        </> : <><strong>{referenceQuery.isPending ? "正在获取欧洲央行每日参考汇率…" : "暂无可用汇率"}</strong><small>无法获取时可使用设置页中已经保存的备用汇率。</small></>}
+    {rateWarning}
+    <fieldset className="form-fields" disabled={busy}>
+      <div className="entry-detail-grid">
+        <label>日期<input aria-label="日期" type="date" min={month + "-01"} max={lastDate} value={occurredOn} onChange={(event) => setOccurredOn(event.target.value)} />
+          {saveAttempted && !dateValid && <em role="alert">请选择 {month} 内的日期。</em>}
+        </label>
+        <label>类型<Select ariaLabel="类型" value={effect} onChange={(value) => setEffect(value as "INCREASE" | "DECREASE")} options={[{ value: "INCREASE", label: increaseLabel }, { value: "DECREASE", label: decreaseLabel }]} /></label>
       </div>
-    )}
-    <label>备注（可选）<textarea rows={2} value={note} onChange={(event) => setNote(event.target.value)} /></label>
-    {(item.item_origin === "SPECIAL_PROJECT" || existing?.detail_group) && <label>明细分组（可选）<input value={detailGroup} onChange={(event) => setDetailGroup(event.target.value)} placeholder="例如：交通、住宿、材料" /></label>}
+      <EntryMoneyFields money={money} attempted={saveAttempted} disabled={busy} currencyLabel="实际条目币种" />
+      <label>备注（可选）<textarea rows={2} value={note} onChange={(event) => setNote(event.target.value)} /></label>
+      {(item.item_origin === "SPECIAL_PROJECT" || existing?.detail_group) && <label>明细分组（可选）<input value={detailGroup} onChange={(event) => setDetailGroup(event.target.value)} placeholder="例如：交通、住宿、材料" /></label>}
     </fieldset>
     {mutation.isError && <div className="inline-error" role="alert">{describeError(mutation.error)}</div>}
   </Dialog>;
@@ -393,27 +382,11 @@ function flowForCategory(category: string): "INCOME" | "EXPENSE" {
   return ["FIXED_INCOME", "VARIABLE_INCOME"].includes(category) ? "INCOME" : "EXPENSE";
 }
 
-function amountExpressionErrorMessage(error: AmountExpressionError) {
-  switch (error) {
-    case "EMPTY":
-      return "请输入大于 0 的金额。";
-    case "DIVISION_BY_ZERO":
-      return "除数不能为 0。";
-    case "NON_POSITIVE":
-      return "运算结果必须大于 0。";
-    case "RESULT_TOO_SMALL":
-      return "运算结果四舍五入到分后必须大于 0.00。";
-    case "RESULT_OUT_OF_RANGE":
-      return "运算结果超出可保存的金额范围。";
-    case "INVALID_EXPRESSION":
-      return "请输入有效金额或运算式（支持 +、−、×、÷ 和括号）。";
-  }
-}
-
 function InitializationDialog({
   month,
   preview,
   rates,
+  rateWarning,
   hasItems,
   onClose,
   onInitialized,
@@ -421,10 +394,13 @@ function InitializationDialog({
   month: string;
   preview: MonthPreview;
   rates: ExchangeRate[];
+  rateWarning: ReactNode;
   hasItems: boolean;
   onClose: () => void;
-  onInitialized: (overrides: RateOverrideInput[]) => Promise<void>;
+  onInitialized: () => Promise<void>;
 }) {
+  const client = useQueryClient();
+  const initializing = useRef(false);
   const [understood, setUnderstood] = useState(false);
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const mutation = useMutation({
@@ -432,18 +408,40 @@ function InitializationDialog({
       const rateOverrides = Object.entries(overrides)
         .filter(([, rate]) => rate.trim())
         .map(([currency, rate]) => ({ currency, rate: rate.trim() }));
-      return initializeMonth({ month, confirmed: true, rateOverrides }).then((result) => ({ result, rateOverrides }));
+      return initializeMonth({ month, confirmed: true, rateOverrides });
     },
-    onSuccess: ({ rateOverrides }) => onInitialized(rateOverrides),
+    onSuccess: onInitialized,
+    onError: async (error) => {
+      if (isAppError(error) && error.error_code === "MONTHLY_SNAPSHOT_CONFLICT") {
+        setUnderstood(false);
+        await client.invalidateQueries({ queryKey: queryKeys.monthPreview(month) });
+      }
+    },
+    onSettled: () => { initializing.current = false; },
   });
+  const conflict = preview.items.some((item) => item.status === "CONFLICT");
+  const canSubmit = understood && !conflict && preview.missing_currencies.every((currency) => overrides[currency]?.trim());
+  const submit = () => {
+    if (initializing.current || !canSubmit) return;
+    initializing.current = true;
+    mutation.mutate();
+  };
+  const close = () => { if (!initializing.current) onClose(); };
   return (
       <Dialog
         className="initialization-dialog"
         eyebrow={preview.direction === "HISTORICAL" ? "历史补录" : "月度预算"}
         title={hasItems ? `补齐 ${month} 规则` : `初始化 ${month}`}
-        onClose={() => { if (!mutation.isPending) onClose(); }}
-        footer={<><button className="button button-quiet" disabled={mutation.isPending} type="button" onClick={onClose}>取消</button><button className="button button-primary" disabled={!understood || mutation.isPending || preview.missing_currencies.some((currency) => !overrides[currency]?.trim())} type="button" onClick={() => mutation.mutate()}>{mutation.isPending ? (hasItems ? "补齐中…" : "初始化中…") : (hasItems ? "确认补齐规则" : "确认创建月度快照")}</button></>}
+        onClose={close}
+        footer={<>
+          <button className="button button-quiet" disabled={mutation.isPending} type="button" onClick={close}>取消</button>
+          <button className="button button-primary" disabled={!canSubmit || mutation.isPending} type="button" onClick={submit}>
+            {mutation.isPending ? (hasItems ? "补齐中…" : "初始化中…") : (hasItems ? "确认补齐规则" : "确认创建月度快照")}
+          </button>
+        </>}
       >
+        {rateWarning}
+        {conflict && <p className="inline-error" role="alert">已有实际与当前规则冲突，请先核对规则。</p>}
         <p className="dialog-intro">{hasItems ? "只补充尚未加入该月的预算，已有计划金额和实际记录均会保留。" : "将适用于该月的预算加入月度执行，之后即可记录实际收支。"}</p>
         <div className="notice notice-warning">
           {preview.direction === "HISTORICAL"

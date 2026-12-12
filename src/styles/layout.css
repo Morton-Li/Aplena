@@ -357,7 +357,8 @@
 }
 
 .app-shell-state .main-content {
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 860px) {
@@ -384,7 +385,8 @@
 
   .navigation {
     display: grid;
-    grid-template-columns: repeat(6, max-content);
+    grid-auto-flow: column;
+    grid-auto-columns: max-content;
     gap: 3px;
     width: 100%;
     overflow-x: auto;
@@ -394,7 +396,7 @@
   .nav-item {
     grid-template-columns: 16px auto;
     min-height: 38px;
-    padding: 8px 10px;
+    padding: 8px;
     white-space: nowrap;
   }
 
@@ -427,10 +429,6 @@
 
   .brand-block {
     display: none;
-  }
-
-  .navigation {
-    grid-template-columns: repeat(6, max-content);
   }
 
   .main-content {

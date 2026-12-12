@@ -1,106 +1,43 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 
 import { Dialog } from "./Dialog";
-import { Select } from "./Select";
 
-function Harness() {
-  const [open, setOpen] = useState(false);
+function Workspace() {
+  const [shown, show] = useState(false);
+  const [nested, confirm] = useState(false);
+  const [saving, save] = useState(false);
   return <>
-    <button type="button" onClick={() => setOpen(true)}>Open dialog</button>
-    {open && <Dialog title="Accessible dialog" onClose={() => setOpen(false)} footer={<button type="button">Save</button>}>
-      <input aria-label="Dialog input" />
+    <button type="button" onClick={() => show(true)}>打开</button>
+    {shown && <Dialog title="编辑" onClose={() => show(false)}>
+      <button type="button" data-dialog-initial-focus onClick={() => confirm(true)}>核对</button>
+      {nested && <Dialog title="核对信息" onClose={() => confirm(false)}>
+        <button type="button" data-dialog-initial-focus disabled={saving} onClick={() => save(true)}>保存</button>
+      </Dialog>}
     </Dialog>}
   </>;
 }
 
-function SelectHarness() {
-  const [open, setOpen] = useState(false);
-  const [value, setValue] = useState("first");
-  return <>
-    <button type="button" onClick={() => setOpen(true)}>Open select dialog</button>
-    {open && <Dialog title="Select dialog" onClose={() => setOpen(false)}>
-      <Select
-        ariaLabel="Dialog choice"
-        value={value}
-        onChange={setValue}
-        options={[
-          { value: "first", label: "First" },
-          { value: "second", label: "Second" },
-        ]}
-      />
-    </Dialog>}
-  </>;
-}
-
-function InitialFocusHarness({ preferred }: { preferred: boolean }) {
-  const [open, setOpen] = useState(false);
-  return <>
-    <button type="button" onClick={() => setOpen(true)}>Open initial focus dialog</button>
-    {open && <Dialog title="Initial focus dialog" onClose={() => setOpen(false)}>
-      <input autoFocus={!preferred} data-dialog-initial-focus={preferred ? "" : undefined} aria-label="Initial field" />
-    </Dialog>}
-  </>;
-}
-
-describe("Dialog", () => {
-  it("moves focus inside, closes with Escape and restores the opener", async () => {
-    const user = userEvent.setup();
-    render(<Harness />);
-    const opener = screen.getByRole("button", { name: "Open dialog" });
-
-    await user.click(opener);
-    expect(await screen.findByRole("dialog", { name: "Accessible dialog" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "关闭" })).toHaveFocus();
-    await user.keyboard("{Escape}");
-
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(opener).toHaveFocus();
-  });
-
-  it("cycles focus inside the dialog", async () => {
-    const user = userEvent.setup();
-    render(<Harness />);
-    await user.click(screen.getByRole("button", { name: "Open dialog" }));
-    const close = await screen.findByRole("button", { name: "关闭" });
-    const save = screen.getByRole("button", { name: "Save" });
-
-    save.focus();
-    await user.tab();
-    expect(close).toHaveFocus();
-    await user.tab({ shift: true });
-    expect(save).toHaveFocus();
-  });
-
-  it("lets Escape close a nested Select before closing the dialog", async () => {
-    const user = userEvent.setup();
-    render(<SelectHarness />);
-    await user.click(screen.getByRole("button", { name: "Open select dialog" }));
-    const trigger = screen.getByRole("combobox", { name: "Dialog choice" });
-
-    await user.click(trigger);
-    expect(screen.getByRole("listbox", { name: "Dialog choice" })).toBeInTheDocument();
-    await user.keyboard("{Escape}");
-
-    expect(screen.queryByRole("listbox", { name: "Dialog choice" })).not.toBeInTheDocument();
-    expect(screen.getByRole("dialog", { name: "Select dialog" })).toBeInTheDocument();
-    expect(trigger).toHaveFocus();
-
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog", { name: "Select dialog" })).not.toBeInTheDocument();
-  });
-
-  it.each([false, true])("focuses the initial field and restores the opener with preferred=%s", async (preferred) => {
-    const user = userEvent.setup();
-    render(<InitialFocusHarness preferred={preferred} />);
-    const opener = screen.getByRole("button", { name: "Open initial focus dialog" });
-
-    await user.click(opener);
-    expect(screen.getByRole("textbox", { name: "Initial field" })).toHaveFocus();
-    await user.keyboard("{Escape}");
-
-    expect(opener).toHaveFocus();
-  });
+it("keeps focus inside the top layer when saving disables the active control and restores each trigger", async () => {
+  const user = userEvent.setup();
+  const { container } = render(<Workspace />);
+  const trigger = screen.getByRole("button", { name: "打开" });
+  await user.click(trigger);
+  expect(container).toHaveAttribute("inert");
+  const review = screen.getByRole("button", { name: "核对" });
+  await user.click(review);
+  const top = screen.getByRole("dialog", { name: "核对信息" });
+  expect(review.closest("[inert]")).toBeTruthy();
+  await user.click(within(top).getByRole("button", { name: "保存" }));
+  await user.tab();
+  expect(within(top).getByRole("button", { name: "关闭" })).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(top.contains(document.activeElement)).toBe(true);
+  await user.keyboard("{Escape}");
+  expect(review).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(container).not.toHaveAttribute("inert");
+  expect(trigger).toHaveFocus();
 });

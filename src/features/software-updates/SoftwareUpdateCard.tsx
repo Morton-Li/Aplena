@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 
 import { describeError, isAppError } from "../../shared/formatting/errors";
 import { DiagnosticDetails } from "../../shared/components/DiagnosticDetails";
@@ -21,6 +22,14 @@ export function SoftwareUpdateCard() {
     clearActionError,
     retryInitialization,
   } = useSoftwareUpdate();
+  const section = useRef<HTMLElement>(null);
+  const location = useLocation();
+  useLayoutEffect(() => {
+    if (location.hash !== "#software-update" || !section.current) return;
+    section.current.focus({ preventScroll: true });
+    section.current.scrollIntoView?.({ block: "start" });
+  }, [location.key, location.hash]);
+
   const [confirmInstall, setConfirmInstall] = useState(false);
   const phase = status?.phase ?? "IDLE";
   const busy = BUSY_PHASES.some((candidate) => candidate === phase);
@@ -28,12 +37,9 @@ export function SoftwareUpdateCard() {
   const lastCheckText = formatLastCheck(status?.last_check ?? null);
 
   return (
-    <section className="settings-card software-update-card" id="software-update">
+    <section className="settings-card software-update-card" id="software-update" ref={section} tabIndex={-1}>
       <div className="settings-card-heading software-update-heading">
-        <div>
-          <p className="section-label">Software Update</p>
-          <h2>软件更新</h2>
-        </div>
+        <h2>软件更新</h2>
         <button
           className="button button-secondary"
           disabled={loading || busy || phase === "READY_TO_RESTART"}

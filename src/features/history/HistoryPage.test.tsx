@@ -22,7 +22,7 @@ const previous: MonthAnalytics = {
 const monthly: MonthlyItem = {
   id: "historical-item", source_plan_item_id: null, item_name: "历史维修", month: "2026-02",
   category: "ESSENTIAL_EXPENSE", flow_type: "EXPENSE", recognition_mode: "AMORTIZED",
-  item_source: "ACTUAL_ONLY", item_origin: "MANUAL", scheduled_date: null, planned_amount: "0.00",
+  item_source: "ACTUAL_ONLY", has_plan_baseline: false, can_add_entry: true, item_origin: "MANUAL", scheduled_date: null, planned_amount: "0.00",
   actual_amount: null, actual_entry_count: 0, variance_amount: null, completion_rate_percent: null,
   variance_effect: "UNKNOWN", currency: "CNY", note: null, created_at: "", updated_at: "",
 };
@@ -56,7 +56,7 @@ function setup({ route = "/history", needsInitialization = false, historyMonths 
         const { input } = args as { input: { rateOverrides: { rate: string }[] } };
         if (input.rateOverrides[0]?.rate === "0") throw { error_code: "INVALID_EXCHANGE_RATE", message_key: "error.invalid_exchange_rate" };
         initialized = true;
-        items = [{ ...monthly, item_source: "PLANNED", item_origin: "PLAN_LINKED", source_plan_item_id: "rule", planned_amount: "700.00" }];
+        items = [{ ...monthly, item_source: "PLANNED", has_plan_baseline: true, item_origin: "PLAN_LINKED", source_plan_item_id: "rule", planned_amount: "700.00" }];
         return { month: "2026-02", created_count: 1, skipped_existing_count: 0, excluded_count: 0, warnings: [] } as never;
       }
       case "create_manual_monthly_item": items = [monthly]; return monthly as never;
@@ -211,8 +211,29 @@ describe("annual reports", () => {
 });
 
 describe("monthly project share charts", () => {
+  it("distinguishes an explicit zero allocation from an unplanned actual in the same report", async () => {
+    const zero = {
+      has_plan_baseline: true, monthly_item_id: "planned", name: "住宿", category: "ESSENTIAL_EXPENSE",
+      flow_type: "EXPENSE", planned_amount: "0.00", actual_amount: "80.00", variance_amount: "80.00",
+      variance_effect: "UNFAVORABLE" as const, planned_share_percent: null, actual_share_percent: "50.00",
+      planned_rank: 1, actual_rank: 1,
+    };
+    setup({ route: "/history/2026-01", historyMonths: [{
+      ...previous, planned_item_count: 1, important_variances: [zero], projects: [
+        zero,
+        { ...zero, name: "交通", monthly_item_id: "unplanned", has_plan_baseline: false, variance_amount: null, variance_effect: "UNKNOWN" },
+      ],
+    }] });
+    const ranking = within(await screen.findByRole("table", { name: "项目计划与实际对照数据" }));
+    const row = ranking.getByRole("row", { name: /住宿/ });
+    expect(row).toHaveTextContent("¥ 0.00");
+    expect(within(row).getAllByText("¥ 80.00")).toHaveLength(2);
+    expect(row).not.toHaveTextContent("计划外");
+    expect(ranking.getByRole("row", { name: /交通/ })).toHaveTextContent("无计划基准");
+  });
+
   it("switches direction and basis, omitting missing, zero and negative amounts from the pie", async () => {
-    const project = { monthly_item_id: "expense", name: "房租", category: "ESSENTIAL_EXPENSE", flow_type: "EXPENSE", planned_amount: "200.00", actual_amount: "150.00", variance_amount: "-50.00", variance_effect: "FAVORABLE" as const, planned_share_percent: "100.00", actual_share_percent: "100.00", planned_rank: 1, actual_rank: 1 };
+    const project = { has_plan_baseline: true, monthly_item_id: "expense", name: "房租", category: "ESSENTIAL_EXPENSE", flow_type: "EXPENSE", planned_amount: "200.00", actual_amount: "150.00", variance_amount: "-50.00", variance_effect: "FAVORABLE" as const, planned_share_percent: "100.00", actual_share_percent: "100.00", planned_rank: 1, actual_rank: 1 };
     setup({ route: "/history/2026-01", historyMonths: [{ ...previous, planned_item_count: 1, projects: [
       project,
       { ...project, monthly_item_id: "missing", name: "未录入", planned_amount: "0.00", actual_amount: null, actual_rank: null },

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SpecialActualEntry } from "../../shared/api/specials";
 import { SpecialActualEditor, SpecialAllocationEditor } from "./SpecialEditors";
-import { specialEntry, specialProject, specialRates } from "./testFixtures";
+import { specialAllocation, specialEntry, specialProject, specialRates } from "./testFixtures";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -80,6 +80,68 @@ describe("special actual editor", () => {
     }) });
     expect(screen.getByText(/本位币切换换算 · 原本位币 EUR · 换算日 2026-11-04/)).toBeInTheDocument();
     expect(screen.queryByText(/备用手动汇率|欧洲央行每日参考汇率/)).not.toBeInTheDocument();
+  });
+
+  it("locks the official quote until an explicit refresh and sends the displayed snapshot", async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response("CURRENCY,TIME_PERIOD,OBS_VALUE\nUSD,2026-10-10,1\nCNY,2026-10-10,7.1"));
+    vi.stubGlobal("fetch", fetcher);
+    vi.mocked(invoke).mockResolvedValue(specialEntry());
+    wrap(<SpecialActualEditor project={specialProject()} currentMonth="2026-10" rates={specialRates} detailGroups={[]} onClose={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("原币金额"), { target: { value: "100" } });
+    fireEvent.click(screen.getByRole("combobox", { name: "专项条目币种" }));
+    fireEvent.click(screen.getByRole("option", { name: /美元/ }));
+    await screen.findByText("折合 ¥ 710.00");
+    fireEvent.click(screen.getByRole("button", { name: "保存条目" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledExactlyOnceWith("create_special_actual_entry", { input: expect.objectContaining({
+      currency: "USD", exchangeRate: "7.10000000", exchangeRateSource: "ECB_REFERENCE", exchangeRateObservedOn: "2026-10-10",
+    }) }));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("adds a missing fallback in place without dropping the amount, group or note", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+    vi.mocked(invoke).mockResolvedValueOnce([...specialRates, { ...specialRates[1], currency: "EUR", rate: "7.23000000" }])
+      .mockResolvedValueOnce(specialEntry());
+    wrap(<SpecialActualEditor project={specialProject()} currentMonth="2026-10" rates={specialRates} detailGroups={[]} onClose={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("原币金额"), { target: { value: "42" } });
+    fireEvent.change(screen.getByLabelText(/明细组（可选）/), { target: { value: "门票" } });
+    fireEvent.change(screen.getByLabelText("条目备注（可选）"), { target: { value: "两人" } });
+    fireEvent.click(screen.getByRole("combobox", { name: "专项条目币种" }));
+    fireEvent.click(screen.getByRole("option", { name: /欧元/ }));
+    fireEvent.change(await screen.findByLabelText("备用汇率"), { target: { value: "7.23" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存备用汇率" }));
+    await screen.findByText("折合 ¥ 303.66");
+    expect(invoke).toHaveBeenCalledWith("upsert_exchange_rate", { input: { currency: "EUR", rate: "7.23" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存条目" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("create_special_actual_entry", { input: expect.objectContaining({
+      amount: "42.00", currency: "EUR", detailGroup: "门票", note: "两人", exchangeRate: "7.23000000",
+    }) }));
+  });
+
+  it("requires confirmation of only the selected unfrozen future allocation and resets it on month changes", async () => {
+    vi.mocked(invoke).mockResolvedValue(specialEntry());
+    wrap(<SpecialActualEditor project={specialProject()} currentMonth="2026-10" rates={specialRates} detailGroups={[]}
+      allocations={[specialAllocation(), specialAllocation({ id: "frozen", month: "2026-12", frozen: true })]}
+      onClose={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("原币金额"), { target: { value: "10" } });
+    const month = screen.getByLabelText("发生月份");
+    const save = screen.getByRole("button", { name: "保存条目" });
+    expect(save).toBeEnabled();
+    fireEvent.change(month, { target: { value: "2026-11" } });
+    expect(screen.getByText(/删除该条目也不会解冻/)).toHaveTextContent("2026-11 的自主性预算分配 ¥ 300.00");
+    expect(save).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(save).toBeEnabled();
+    fireEvent.change(month, { target: { value: "2026-12" } });
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(save).toBeEnabled();
+    fireEvent.change(month, { target: { value: "2026-11" } });
+    expect(save).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(save);
+    await waitFor(() => expect(invoke).toHaveBeenCalledExactlyOnceWith("create_special_actual_entry", { input: expect.objectContaining({
+      month: "2026-11", amount: "10.00", confirmedAllocation: { id: "allocation", amount: "300.00" },
+    }) }));
   });
 
   it("keeps the entered draft reviewable when the backend rejects saving", async () => {

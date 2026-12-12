@@ -1,0 +1,107 @@
+.modal-backdrop {
+  position: fixed;
+  z-index: 80;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: rgb(15 23 42 / 54%);
+}
+
+.dialog-surface {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(540px, 100%);
+  max-height: calc(100dvh - 48px);
+  overflow: hidden;
+  color: var(--ink);
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  box-shadow: 0 24px 72px rgb(15 23 42 / 26%);
+}
+
+.dialog-surface-wide {
+  width: min(780px, 100%);
+}
+
+.dialog-surface > .dialog-header {
+  padding: 24px 24px 0;
+}
+
+.dialog-body {
+  display: grid;
+  gap: 18px;
+  min-height: 0;
+  padding: 20px 24px 24px;
+  overflow-y: auto;
+}
+
+.dialog-surface > .dialog-actions {
+  padding: 15px 24px 20px;
+  border-top: 1px solid rgb(42 67 55 / 10%);
+  background: #f8fafc;
+  border-top-color: #d8dee8;
+}
+
+.dialog-header {
+  display: flex;
+  gap: 20px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.dialog-header h2 {
+  margin: 7px 0 0;
+  font-family: inherit;
+  font-size: 26px;
+}
+
+.dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  justify-content: flex-end;
+}
+
+.dialog-body label.check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+
+.dialog-body label.check-row input {
+  flex: 0 0 15px;
+  width: 15px;
+  height: 15px;
+  min-height: 0;
+  margin: 2px 0 0;
+  padding: 0;
+}
+
+@media (max-width: 560px), (max-height: 620px) {
+  .modal-backdrop {
+    align-items: start;
+    padding: 8px;
+  }
+
+  .dialog-surface {
+    width: 100%;
+    max-height: calc(100dvh - 16px);
+    border-radius: 17px;
+  }
+
+  .dialog-surface > .dialog-header {
+    padding: 18px 18px 0;
+  }
+
+  .dialog-body {
+    padding: 16px 18px 20px;
+  }
+
+  .dialog-surface > .dialog-actions {
+    padding: 12px 18px 16px;
+  }
+}

@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { queryKeys } from "../../shared/api/finance";
 import { loanQueryKeys } from "../../shared/api/loans";
 import { SpecialsPage } from "./SpecialsPage";
-import { specialDetail, specialEntry, specialProject, specialRates } from "./testFixtures";
+import { specialAllocation, specialDetail, specialEntry, specialProject, specialRates } from "./testFixtures";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -59,6 +59,54 @@ describe("specials page", () => {
     await user.click(screen.getByRole("button", { name: /装修/ }));
     expect(await screen.findByRole("heading", { level: 2, name: "装修" })).toBeInTheDocument();
     expect(screen.getByLabelText("当前地址")).toHaveTextContent("/specials?id=renovation");
+  });
+
+  it("selects only visible projects after filtering a deep link, including an empty result", async () => {
+    mockService();
+    renderPage();
+    await screen.findByRole("heading", { level: 2, name: "旅行" });
+    const search = screen.getByRole("searchbox", { name: "搜索专项" });
+    fireEvent.change(search, { target: { value: "装修" } });
+    await screen.findByRole("heading", { level: 2, name: "装修" });
+    expect(screen.getByRole("combobox", { name: "切换专项" })).toHaveTextContent("装修");
+    expect(screen.getByLabelText("当前地址")).not.toHaveTextContent("trip");
+    fireEvent.click(screen.getByRole("button", { name: "添加支出或退款" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("装修");
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.change(search, { target: { value: "不存在" } });
+    expect(screen.queryByRole("button", { name: "归档专项" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "添加支出或退款" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+    expect(await screen.findByRole("button", { name: "归档专项" })).toBeVisible();
+  });
+
+  it("reloads a changed allocation and requires fresh confirmation while keeping the draft", async () => {
+    mockService();
+    const previous = vi.mocked(invoke).getMockImplementation()!;
+    let amount = "200.00";
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "get_special_project") return specialDetail({ allocations: [specialAllocation({ amount })] }) as never;
+      if (command === "create_special_actual_entry" && amount === "200.00") {
+        amount = "220.00";
+        throw { error_code: "SPECIAL_FREEZE_CONFIRMATION_REQUIRED", message_key: "error.special_freeze_confirmation_required" };
+      }
+      return previous(command, args);
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "添加支出或退款" }));
+    fireEvent.change(screen.getByLabelText("发生月份"), { target: { value: "2026-11" } });
+    fireEvent.change(screen.getByLabelText("原币金额"), { target: { value: "10" } });
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "保存条目" }));
+    await waitFor(() => expect(screen.getByText(/删除该条目也不会解冻/)).toHaveTextContent("220.00"));
+    expect(screen.getByLabelText("原币金额")).toHaveValue("10");
+    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "保存条目" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "保存条目" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("create_special_actual_entry", { input: expect.objectContaining({
+      confirmedAllocation: { id: "allocation", amount: "220.00" },
+    }) }));
   });
 
   it("deletes the same monthly actual fact and invalidates both special and monthly views", async () => {

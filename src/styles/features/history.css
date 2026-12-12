@@ -407,6 +407,18 @@
   font-size: 12px;
 }
 
+.history-amount {
+  display: inline-block;
+  max-width: 100%;
+  font-variant-numeric: var(--amount-font-variant);
+  overflow-wrap: anywhere;
+}
+
+.history-summary strong {
+  font-variant-numeric: var(--amount-font-variant);
+  overflow-wrap: anywhere;
+}
+
 .month-report-detail > .history-summary {
   margin-top: 0;
 }

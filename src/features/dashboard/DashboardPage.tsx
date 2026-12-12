@@ -97,6 +97,16 @@ function DashboardHeader({ analytics, hasPlanBaseline }: { analytics: MonthAnaly
         <h1>{monthLabel(analytics.month)}</h1>
         <p>{currencyName(analytics.currency)} · {hasPlanBaseline ? "本月冻结计划与实际数据汇总" : "本月实际收支与财务报表汇总"}</p>
       </div>
+      {analytics.total_item_count > 0 && <div className="header-actions">
+        {analytics.important_variances.length > 0 && (
+          <button className="text-button" type="button" onClick={() => {
+            const report = document.getElementById("dashboard-variances");
+            report?.focus({ preventScroll: true });
+            report?.scrollIntoView?.({ block: "start" });
+          }}>查看 {analytics.important_variances.length} 项偏差</button>
+        )}
+        <Link className="button button-primary" to="/monthly">录入本月实际</Link>
+      </div>}
     </header>
   );
 }
@@ -334,7 +344,7 @@ function ExecutionReport({ analytics, actualQualifier, hasPlanBaseline }: { anal
 
 function VarianceReport({ analytics }: { analytics: MonthAnalytics }) {
   return (
-    <section className="report-card dashboard-table-card">
+    <section className="report-card dashboard-table-card" id="dashboard-variances" tabIndex={-1}>
       <header>
         <div><p className="section-label">关注事项</p><h2>重要偏差与待处理项目</h2></div>
         <Link className="text-link" to="/monthly">进入月度执行</Link>
