@@ -1,11 +1,11 @@
-use std::str::FromStr;
+use std::{collections::HashMap, str::FromStr};
 
 use pfcm_domain::{
     ActualEntry, ActualEntryEffect, ActualEntryOrigin, Amount, CalendarDate, Category,
     CurrencyCode, DomainError, ExchangeRate, FlowType, MonthlyItem, MonthlyItemSource, PlanItem,
     RecognitionMode, Settings, SignedAmount, YearMonth,
 };
-use sqlx::{Row, Sqlite, SqliteConnection, SqlitePool, pool::PoolConnection};
+use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection, SqlitePool, pool::PoolConnection};
 use uuid::Uuid;
 
 use super::{
@@ -13,6 +13,16 @@ use super::{
     StoredActualEntry, StoredExchangeRate, StoredMonthlyItem, StoredPlanItem, StoredSettings,
     StoredSoftwareUpdatePreferences,
 };
+
+const ACTUAL_ENTRY_SELECT: &str = "SELECT e.*, m.month, m.category, s.base_currency_code \
+    FROM actual_entries e JOIN monthly_items m ON m.id = e.monthly_item_id \
+    JOIN settings s ON s.id = 1";
+
+enum MonthlySelection {
+    History,
+    Month(YearMonth),
+    Item(Uuid),
+}
 
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -421,45 +431,51 @@ impl Store {
         &self,
         month: YearMonth,
     ) -> Result<Vec<StoredMonthlyItem>, StoreError> {
-        let next_month = month.next_month()?;
-        let rows = sqlx::query(
-            "SELECT m.id, m.source_plan_item_id, m.source_special_project_id, m.source_special_allocation_id, m.month, m.snapshot_name, m.category, m.flow_type, \
-                    m.recognition_mode, m.item_source, m.item_origin, m.scheduled_date, m.planned_amount_scaled, \
-                    CASE WHEN COUNT(e.id) > 0 \
-                      THEN SUM(CASE e.effect WHEN 'INCREASE' THEN e.amount_scaled ELSE -e.amount_scaled END) \
-                      ELSE NULL END AS derived_actual_amount_scaled, \
-                    COUNT(e.id) AS actual_entry_count, m.currency_code, \
-                    m.note, m.created_at, m.updated_at \
-             FROM monthly_items m LEFT JOIN actual_entries e ON e.monthly_item_id = m.id \
-             WHERE m.month >= ? AND m.month < ? \
-             GROUP BY m.id \
-             ORDER BY m.flow_type, m.category, m.snapshot_name, m.id",
-        )
-        .bind(month.database_anchor())
-        .bind(next_month.database_anchor())
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(monthly_item_from_row).collect()
+        let mut connection = self.acquire().await?;
+        Self::read_monthly_items_on(&mut connection, MonthlySelection::Month(month)).await
     }
 
     /// One joined read for history; summaries never perform a query per month.
     pub(crate) async fn list_history_monthly_items_on(
         connection: &mut SqliteConnection,
     ) -> Result<Vec<StoredMonthlyItem>, StoreError> {
-        let rows = sqlx::query(
-            "SELECT m.id, m.source_plan_item_id, m.source_special_project_id, m.source_special_allocation_id, m.month, m.snapshot_name, m.category, m.flow_type, \
-                    m.recognition_mode, m.item_source, m.item_origin, m.scheduled_date, m.planned_amount_scaled, \
-                    CASE WHEN COUNT(e.id) > 0 \
-                      THEN SUM(CASE e.effect WHEN 'INCREASE' THEN e.amount_scaled ELSE -e.amount_scaled END) \
-                      ELSE NULL END AS derived_actual_amount_scaled, \
-                    COUNT(e.id) AS actual_entry_count, m.currency_code, \
-                    m.note, m.created_at, m.updated_at \
-             FROM monthly_items m LEFT JOIN actual_entries e ON e.monthly_item_id = m.id \
-             GROUP BY m.id \
-             ORDER BY m.flow_type, m.category, m.snapshot_name, m.id",
-        )
-        .fetch_all(&mut *connection)
-        .await?;
+        Self::read_monthly_items_on(connection, MonthlySelection::History).await
+    }
+
+    async fn read_monthly_items_on(
+        connection: &mut SqliteConnection,
+        selection: MonthlySelection,
+    ) -> Result<Vec<StoredMonthlyItem>, StoreError> {
+        // SQLite SUM over integer cents can overflow before offsetting refunds
+        // are applied. Sum signed chunks (each under 10^7) and reconstruct in i128.
+        // No floating point conversion, per-entry IPC, or extra history reads.
+        let mut query = QueryBuilder::<Sqlite>::new(
+            "WITH entries AS (
+                SELECT monthly_item_id,
+                       CASE effect WHEN 'INCREASE' THEN amount_scaled ELSE -amount_scaled END AS cents
+                FROM actual_entries
+             )
+             SELECT m.*, l.loan_id AS source_loan_id, COUNT(e.cents) AS actual_entry_count,
+                    SUM(e.cents / 100000000000000) AS high_cents,
+                    SUM((e.cents / 10000000) % 10000000) AS middle_cents,
+                    SUM(e.cents % 10000000) AS low_cents
+             FROM monthly_items m
+             LEFT JOIN entries e ON e.monthly_item_id = m.id
+             LEFT JOIN loan_monthly_items l ON l.monthly_item_id = m.id",
+        );
+        match selection {
+            MonthlySelection::History => {}
+            MonthlySelection::Month(month) => {
+                query
+                    .push(" WHERE m.month = ")
+                    .push_bind(month.database_anchor());
+            }
+            MonthlySelection::Item(id) => {
+                query.push(" WHERE m.id = ").push_bind(id.to_string());
+            }
+        }
+        query.push(" GROUP BY m.id ORDER BY m.flow_type, m.category, m.snapshot_name, m.id");
+        let rows = query.build().fetch_all(connection).await?;
         rows.iter().map(monthly_item_from_row).collect()
     }
 
@@ -577,22 +593,10 @@ impl Store {
         connection: &mut SqliteConnection,
         id: Uuid,
     ) -> Result<StoredMonthlyItem, StoreError> {
-        let row = sqlx::query(
-            "SELECT m.id, m.source_plan_item_id, m.source_special_project_id, m.source_special_allocation_id, m.month, m.snapshot_name, m.category, m.flow_type, \
-                    m.recognition_mode, m.item_source, m.item_origin, m.scheduled_date, m.planned_amount_scaled, \
-                    CASE WHEN COUNT(e.id) > 0 \
-                      THEN SUM(CASE e.effect WHEN 'INCREASE' THEN e.amount_scaled ELSE -e.amount_scaled END) \
-                      ELSE NULL END AS derived_actual_amount_scaled, \
-                    COUNT(e.id) AS actual_entry_count, m.currency_code, \
-                    m.note, m.created_at, m.updated_at \
-             FROM monthly_items m LEFT JOIN actual_entries e ON e.monthly_item_id = m.id \
-             WHERE m.id = ? GROUP BY m.id",
-        )
-        .bind(id.to_string())
-        .fetch_optional(&mut *connection)
-        .await?
-        .ok_or(StoreError::Database(sqlx::Error::RowNotFound))?;
-        monthly_item_from_row(&row)
+        Self::read_monthly_items_on(connection, MonthlySelection::Item(id))
+            .await?
+            .pop()
+            .ok_or(StoreError::Database(sqlx::Error::RowNotFound))
     }
 
     pub async fn get_monthly_item_by_source_month(
@@ -657,20 +661,39 @@ impl Store {
         &self,
         monthly_item_id: Uuid,
     ) -> Result<Vec<StoredActualEntry>, StoreError> {
-        let rows = sqlx::query(
-            "SELECT e.id, e.monthly_item_id, e.occurred_on, e.effect, e.amount_scaled, \
-                    e.source_amount_scaled, e.source_currency_code, e.exchange_rate_scaled, \
-                    e.exchange_rate_source, e.exchange_rate_observed_on, e.exchange_rate_rebased_from_currency, \
-                    e.exchange_rate_rebased_on, e.origin, e.note, e.detail_group, \
-                    e.created_at, e.updated_at, m.month, s.base_currency_code \
-             FROM actual_entries e JOIN monthly_items m ON m.id = e.monthly_item_id \
-             JOIN settings s ON s.id = 1 \
-             WHERE e.monthly_item_id = ? ORDER BY e.occurred_on DESC, e.created_at DESC, e.id",
-        )
-        .bind(monthly_item_id.to_string())
-        .fetch_all(&self.pool)
-        .await?;
+        let mut query = QueryBuilder::<Sqlite>::new(ACTUAL_ENTRY_SELECT);
+        query.push(
+            " WHERE e.monthly_item_id = ? ORDER BY e.occurred_on DESC, e.created_at DESC, e.id",
+        );
+        let rows = query
+            .build()
+            .bind(monthly_item_id.to_string())
+            .fetch_all(&self.pool)
+            .await?;
         rows.iter().map(actual_entry_from_row).collect()
+    }
+
+    pub(crate) async fn list_special_actual_entries_on(
+        connection: &mut SqliteConnection,
+        project_id: Uuid,
+    ) -> Result<Vec<(StoredActualEntry, Category)>, StoreError> {
+        let mut query = QueryBuilder::<Sqlite>::new(ACTUAL_ENTRY_SELECT);
+        query.push(
+            " WHERE m.source_special_project_id = ? ORDER BY e.occurred_on, e.created_at, e.id",
+        );
+        let rows = query
+            .build()
+            .bind(project_id.to_string())
+            .fetch_all(connection)
+            .await?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    actual_entry_from_row(row)?,
+                    Category::from_str(row.try_get("category")?)?,
+                ))
+            })
+            .collect()
     }
 
     pub async fn insert_actual_entry(
@@ -789,19 +812,14 @@ impl Store {
         connection: &mut SqliteConnection,
         id: Uuid,
     ) -> Result<StoredActualEntry, StoreError> {
-        let row = sqlx::query(
-            "SELECT e.id, e.monthly_item_id, e.occurred_on, e.effect, e.amount_scaled, \
-                    e.source_amount_scaled, e.source_currency_code, e.exchange_rate_scaled, \
-                    e.exchange_rate_source, e.exchange_rate_observed_on, e.exchange_rate_rebased_from_currency, \
-                    e.exchange_rate_rebased_on, e.origin, e.note, e.detail_group, \
-                    e.created_at, e.updated_at, m.month, s.base_currency_code \
-             FROM actual_entries e JOIN monthly_items m ON m.id = e.monthly_item_id \
-             JOIN settings s ON s.id = 1 WHERE e.id = ?",
-        )
-        .bind(id.to_string())
-        .fetch_optional(&mut *connection)
-        .await?
-        .ok_or(StoreError::Database(sqlx::Error::RowNotFound))?;
+        let mut query = QueryBuilder::<Sqlite>::new(ACTUAL_ENTRY_SELECT);
+        query.push(" WHERE e.id = ?");
+        let row = query
+            .build()
+            .bind(id.to_string())
+            .fetch_optional(&mut *connection)
+            .await?
+            .ok_or(StoreError::Database(sqlx::Error::RowNotFound))?;
         actual_entry_from_row(&row)
     }
 
@@ -831,6 +849,27 @@ impl Store {
         rows.iter().map(plan_item_from_row).collect()
     }
 
+    /// One fresh rate per currency used by a rule. Callers own the read
+    /// snapshot and may apply local overrides without changing saved rates.
+    pub(crate) async fn plan_exchange_rates_on(
+        connection: &mut SqliteConnection,
+        base: &CurrencyCode,
+    ) -> Result<HashMap<CurrencyCode, ExchangeRate>, StoreError> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT currency_code, rate_scaled FROM exchange_rates
+             WHERE currency_code IN (SELECT currency_code FROM plan_items)",
+        )
+        .fetch_all(connection)
+        .await?;
+        rows.into_iter()
+            .map(|(source, value)| {
+                let source = CurrencyCode::new(source)?;
+                let rate = ExchangeRate::from_scaled_i64(source.clone(), base.clone(), value)?;
+                Ok((source, rate))
+            })
+            .collect()
+    }
+
     pub async fn get_exchange_rate_on(
         connection: &mut SqliteConnection,
         source_currency: &CurrencyCode,
@@ -848,40 +887,6 @@ impl Store {
         .transpose()
     }
 
-    pub async fn existing_source_ids_on(
-        connection: &mut SqliteConnection,
-        month: YearMonth,
-    ) -> Result<Vec<Uuid>, StoreError> {
-        let next_month = month.next_month()?;
-        let rows: Vec<String> = sqlx::query_scalar(
-            "SELECT source_plan_item_id FROM monthly_items \
-             WHERE month >= ? AND month < ? AND source_plan_item_id IS NOT NULL",
-        )
-        .bind(month.database_anchor())
-        .bind(next_month.database_anchor())
-        .fetch_all(&mut *connection)
-        .await?;
-        rows.iter()
-            .map(|value| Uuid::parse_str(value).map_err(|_| StoreError::InvalidUuid))
-            .collect()
-    }
-
-    pub async fn actual_only_source_ids_on(
-        connection: &mut SqliteConnection,
-        month: YearMonth,
-    ) -> Result<Vec<Uuid>, StoreError> {
-        let rows: Vec<String> = sqlx::query_scalar(
-            "SELECT source_plan_item_id FROM monthly_items \
-             WHERE month = ? AND item_source = 'ACTUAL_ONLY' AND source_plan_item_id IS NOT NULL",
-        )
-        .bind(month.database_anchor())
-        .fetch_all(&mut *connection)
-        .await?;
-        rows.iter()
-            .map(|value| Uuid::parse_str(value).map_err(|_| StoreError::InvalidUuid))
-            .collect()
-    }
-
     pub async fn insert_monthly_item_on(
         connection: &mut SqliteConnection,
         monthly_item: &MonthlyItem,
@@ -892,22 +897,7 @@ impl Store {
                     flow_type, recognition_mode, item_source, item_origin, scheduled_date, planned_amount_scaled, \
                     currency_code, note, created_at, updated_at) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT DO UPDATE SET \
-               source_special_project_id = excluded.source_special_project_id, \
-               source_special_allocation_id = excluded.source_special_allocation_id, \
-               snapshot_name = excluded.snapshot_name, category = excluded.category, \
-               flow_type = excluded.flow_type, recognition_mode = excluded.recognition_mode, \
-               item_source = excluded.item_source, item_origin = excluded.item_origin, scheduled_date = excluded.scheduled_date, \
-               planned_amount_scaled = excluded.planned_amount_scaled, \
-               currency_code = excluded.currency_code, note = excluded.note, updated_at = excluded.updated_at \
-             WHERE monthly_items.item_source = 'ACTUAL_ONLY' AND excluded.item_source = 'PLANNED' \
-               AND monthly_items.item_origin = excluded.item_origin \
-               AND monthly_items.month = excluded.month \
-               AND ((monthly_items.source_plan_item_id IS NOT NULL \
-                 AND monthly_items.source_plan_item_id = excluded.source_plan_item_id) \
-                 OR (monthly_items.source_special_project_id IS NOT NULL \
-                   AND monthly_items.source_special_project_id = excluded.source_special_project_id \
-                   AND monthly_items.category = excluded.category))",
+             ON CONFLICT DO NOTHING",
         )
         .bind(monthly_item.id().to_string())
         .bind(monthly_item.source_plan_item_id().map(|id| id.to_string()))
@@ -1033,13 +1023,21 @@ fn monthly_item_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<StoredMonthlyI
             pfcm_domain::DomainError::InvalidFlowType,
         ));
     }
-    let actual_amount = row
-        .try_get::<Option<i64>, _>("derived_actual_amount_scaled")?
-        .map(SignedAmount::from_scaled_i64)
-        .transpose()?;
     let entry_count =
         u64::try_from(row.try_get::<i64, _>("actual_entry_count")?).unwrap_or_default();
+    let actual_amount = if entry_count == 0 {
+        None
+    } else {
+        const CHUNK: i128 = 10_000_000;
+        let high = i128::from(row.try_get::<i64, _>("high_cents")?);
+        let middle = i128::from(row.try_get::<i64, _>("middle_cents")?);
+        let low = i128::from(row.try_get::<i64, _>("low_cents")?);
+        Some(SignedAmount::from_scaled_i128(
+            (high * CHUNK + middle) * CHUNK + low,
+        )?)
+    };
     Ok(StoredMonthlyItem {
+        source_loan_id: optional_uuid_from_row(row, "source_loan_id")?,
         value: MonthlyItem::rehydrate(
             id,
             source_plan_item_id,

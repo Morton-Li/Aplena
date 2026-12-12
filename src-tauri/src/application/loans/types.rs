@@ -113,7 +113,7 @@ pub struct LoanPaymentInput {
     pub interest: String,
     pub fees: String,
     pub note: Option<String>,
-    /// Empty means oldest installments first, independently for each component.
+    /// Only the preview command accepts an empty list to request automatic allocation.
     pub allocations: Vec<LoanAllocation>,
 }
 
@@ -172,7 +172,7 @@ pub struct LoanDetailDto {
     pub interest_error: Option<AppError>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoanScheduleInput {
     pub loan_id: String,
@@ -186,7 +186,8 @@ pub struct LoanScheduleInput {
     pub rows: Vec<LoanScheduleRow>,
     #[serde(default)]
     pub correct_past_installments: bool,
-    pub expected_correction_revision: Option<String>,
+    #[serde(skip_serializing)]
+    pub expected_preview_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -194,7 +195,7 @@ pub struct LoanSchedulePreview {
     pub principal_to_schedule: String,
     pub preserved_count: usize,
     pub corrected_past_count: usize,
-    pub correction_revision: Option<String>,
+    pub preview_revision: String,
     pub rows: Vec<LoanScheduleRow>,
 }
 

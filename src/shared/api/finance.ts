@@ -58,6 +58,8 @@ export interface PlanItem {
 }
 
 export interface MonthlyItem {
+  has_plan_baseline: boolean;
+  can_add_entry: boolean;
   source_loan_id?: string | null;
   id: string;
   source_plan_item_id: string | null;
@@ -151,7 +153,7 @@ export interface MonthPreviewItem {
   name: string;
   category: string;
   recognition_mode: string;
-  status: "EXISTING" | "EXCLUDED" | "READY" | "MISSING_RATE";
+  status: "EXISTING" | "EXCLUDED" | "READY" | "MISSING_RATE" | "CONFLICT";
   planned_amount: string | null;
   currency: string;
 }
@@ -200,6 +202,7 @@ export interface CategoryBreakdown {
 }
 
 export interface ProjectBreakdown {
+  has_plan_baseline: boolean;
   monthly_item_id: string;
   name: string;
   category: string;

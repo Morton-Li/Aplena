@@ -124,6 +124,26 @@ it("does not reload financial queries for an unchanged foreground check", async 
   expect(screen.queryByText("check failed")).not.toBeInTheDocument();
 });
 
+it("refreshes affected views after a partially committed check even if retry finds no new entries", async () => {
+  const unchanged = { ...result, checked_on: "2026-11-03", changed_months: [], initialized_context: false, created_count: 0 };
+  vi.mocked(checkAutomaticEntries)
+    .mockResolvedValueOnce(unchanged)
+    .mockRejectedValueOnce(new Error("later rule failed"))
+    .mockResolvedValue(unchanged);
+  const { invalidate } = setup();
+  await act(async () => undefined);
+  invalidate.mockClear();
+  await act(async () => { vi.advanceTimersByTime(60_000); });
+  expect(screen.getByText("check failed")).toBeInTheDocument();
+  for (const key of ["monthly-items", "actual-entries", "month-analytics", "automatic-occurrences", "history-summary", "loan-month"]) {
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: [key] });
+  }
+  invalidate.mockClear();
+  await act(async () => { vi.advanceTimersByTime(60_000); });
+  expect(invalidate).not.toHaveBeenCalled();
+  expect(screen.queryByText("check failed")).not.toBeInTheDocument();
+});
+
 it("refreshes committed financial changes even when the following startup read fails", async () => {
   const unchanged: AutomaticEntryCheck = { ...result, checked_on: "2026-11-03", changed_months: [], initialized_context: false, created_count: 0 };
   vi.mocked(checkAutomaticEntries)

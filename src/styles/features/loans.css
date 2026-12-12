@@ -89,16 +89,25 @@
 .loan-toolbar > input { max-width: 280px; }
 .loan-toolbar > .select-root { width: 170px; flex: 0 0 170px; }
 .loan-workspace { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 24px; align-items: start; }
-.loan-list { display: grid; gap: 10px; max-height: 75vh; overflow: auto; }
-.loan-list-item { display: grid; gap: 8px; padding: 18px; text-align: left; background: #fff; border: 1px solid var(--loan-border); border-radius: 14px; color: inherit; cursor: pointer; }
+.loan-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; max-height: 75vh; overflow: auto; }
+.loan-list-item { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 18px; text-align: left; background: #fff; border: 1px solid var(--loan-border); border-radius: 14px; color: inherit; cursor: pointer; }
+.loan-list-item > strong,
+.loan-list-item > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.loan-list-item,
+.loan-list-item > *,
+.loan-detail-heading > div,
+.loan-detail-heading h2,
+.loan-detail-context > span,
+.loan-dialog .dialog-header > div,
+.loan-dialog .section-label,
+.loan-section p { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .loan-list-item.selected { border-color: var(--accent); background: var(--accent-soft); }
 .loan-list-item small,
 .loan-list-item span { color: #64748b; }
 .loan-detail { min-width: 0; }
 .loan-detail-heading { justify-content: space-between; align-items: flex-start; margin-bottom: 22px; }
 .loan-detail-heading h2 { margin: 8px 0; }
-.loan-detail-heading p { color: #64748b; overflow-wrap: anywhere; }
-.loan-detail-heading p { margin: 8px 0; }
+.loan-detail-heading p { margin: 8px 0; color: #64748b; overflow-wrap: anywhere; }
 .loan-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 18px; padding: 18px 0; }
 .loan-metric { display: grid; gap: 8px; }
 .loan-metric span { font-size: 12px; color: #64748b; }
@@ -107,6 +116,8 @@
 .loan-section { padding: 22px; margin: 18px 0; }
 .loan-section h3,
 .loan-month-card h2 { margin: 0; }
+.loan-cash-metrics { display: contents; }
+.loan-month-toggle { display: none; }
 .loan-table-scroll { max-height: 480px; overflow: auto; margin-top: 16px; }
 .loan-table-scroll th small { display: block; margin-top: 6px; font-weight: 400; color: #64748b; }
 .loan-superseded { opacity: .55; }
@@ -122,6 +133,21 @@
 .loan-checkbox input[type=checkbox] { min-height: 0; height: 16px; width: 16px; margin: 0; accent-color: var(--accent); }
 .loan-pagination { justify-content: center; margin-top: 12px; }
 .loan-allocation-preview { margin-top: 24px; }
-@media (max-width: 1080px) { .loan-workspace { grid-template-columns: 190px minmax(0, 1fr); gap: 16px; } }
+.loan-allocation-preview > .loan-actions { margin-top: 12px; gap: 16px; }
+@media (max-width: 1080px) {
+  .loan-workspace { grid-template-columns: 190px minmax(0, 1fr); gap: 16px; }
+  .loans-page .loan-month-card { margin: 12px 0; padding: 14px 18px; }
+  .loans-page .loan-month-card .section-label { margin: 0; }
+  .loans-page .loan-month-card h2,
+  .loans-page .loan-month-card[data-compact=true] .loan-cash-metrics,
+  .loans-page .loan-month-card[data-compact=true] .chart-note { display: none; }
+  .loans-page .loan-month-toggle { display: inline-flex; }
+  .loans-page .loan-month-card .loan-metrics { padding: 10px 0 0; gap: 12px; }
+  .loans-page .loan-month-card[data-compact=true] .loan-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .loans-page .loan-month-card .loan-metric { gap: 4px; }
+  .loans-page .loan-toolbar { margin: 16px 0; }
+  .loans-page .loan-toolbar > input { flex: 1 1 140px; min-width: 0; }
+  .loans-page .loan-toolbar > .select-root { flex-basis: 135px; }
+}
 @media (max-width: 760px) { .loan-workspace,
 .loan-form-grid { grid-template-columns: minmax(0, 1fr); } .loan-list { max-height: 240px; } }

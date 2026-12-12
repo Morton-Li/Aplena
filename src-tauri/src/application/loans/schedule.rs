@@ -71,24 +71,20 @@ fn prepare_schedule(
     };
     let rows = match input.method.as_str() {
         "MANUAL" => input.rows.clone(),
-        "EQUAL_PRINCIPAL" | "ANNUITY" => {
-            let rate = Decimal::from_str_exact(&input.period_rate_percent)
-                .map_err(|_| invalid("INVALID_RATIO"))?;
-            generate_loan_schedule(
-                Amount::from_scaled_i64(available).map_err(|e| AppError::from_domain(e, None))?,
-                date(&input.first_date)?,
-                input.frequency,
-                input.interval_count,
-                input.count,
-                if input.method == "ANNUITY" {
-                    LoanScheduleMethod::Annuity
-                } else {
-                    LoanScheduleMethod::EqualPrincipal
-                },
-                rate,
-            )
-            .map_err(|e| AppError::from_domain(e, None))?
-        }
+        "EQUAL_PRINCIPAL" | "ANNUITY" => generate_loan_schedule(
+            Amount::from_scaled_i64(available).map_err(|e| AppError::from_domain(e, None))?,
+            date(&input.first_date)?,
+            input.frequency,
+            input.interval_count,
+            input.count,
+            if input.method == "ANNUITY" {
+                LoanScheduleMethod::Annuity
+            } else {
+                LoanScheduleMethod::EqualPrincipal
+            },
+            rate,
+        )
+        .map_err(|e| AppError::from_domain(e, None))?,
         _ => return Err(invalid("LOAN_SCHEDULE_METHOD_INVALID")),
     };
     if rows.len() > 10_000 {
@@ -122,26 +118,30 @@ fn prepare_schedule(
     if total != available {
         return Err(invalid("LOAN_SCHEDULE_PRINCIPAL_MISMATCH"));
     }
-    let correction_revision = if correctable.is_empty() {
-        None
-    } else {
-        // Include all installments being replaced so a payment between preview
-        // and save cannot put newly paid amounts back into the plan.
-        let future = detail
-            .installments
-            .iter()
-            .filter(|row| !row.superseded && row.due_on >= today_text)
-            .collect::<Vec<_>>();
-        let reviewed = serde_json::to_vec(&(&correctable, &future, &rows))
-            .map_err(|_| invalid("LOAN_STALE_RECORD"))?;
-        Some(format!("{:x}", Sha256::digest(reviewed)))
-    };
+    // A date change can move unpaid installments into the preserved set. Include
+    // allocations on every active row, even ones that leave the principal unchanged.
+    let active = detail
+        .installments
+        .iter()
+        .filter(|row| !row.superseded)
+        .collect::<Vec<_>>();
+    let reviewed = serde_json::to_vec(&(
+        today,
+        input,
+        &detail.updated_at,
+        remaining,
+        available,
+        active,
+        &rows,
+    ))
+    .map_err(|_| invalid("LOAN_STALE_RECORD"))?;
+    let preview_revision = format!("{:x}", Sha256::digest(reviewed));
     Ok(PreparedLoanSchedule {
         preview: LoanSchedulePreview {
             principal_to_schedule: money(available)?,
             preserved_count: preserved_count - correctable.len(),
             corrected_past_count: correctable.len(),
-            correction_revision,
+            preview_revision,
             rows,
         },
         corrected_past_ids: correctable.iter().map(|row| row.id.clone()).collect(),

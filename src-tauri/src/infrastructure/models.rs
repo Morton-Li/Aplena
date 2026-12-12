@@ -74,6 +74,7 @@ pub struct StoredPlanItem {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredMonthlyItem {
+    pub source_loan_id: Option<Uuid>,
     pub value: MonthlyItem,
     pub created_at: String,
     pub updated_at: String,

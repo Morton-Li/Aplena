@@ -20,7 +20,7 @@ describe("monthly writes refresh loan cash balances immediately", () => {
     const item: MonthlyItem = {
       id: "monthly", source_plan_item_id: null, item_name: "日常支出", month,
       category: "ESSENTIAL_EXPENSE", flow_type: "EXPENSE", recognition_mode: "AMORTIZED",
-      item_source: "ACTUAL_ONLY", item_origin: "MANUAL", scheduled_date: null, planned_amount: "0.00",
+      item_source: "ACTUAL_ONLY", has_plan_baseline: false, can_add_entry: true, item_origin: "MANUAL", scheduled_date: null, planned_amount: "0.00",
       actual_amount: "100.00", actual_entry_count: 1, variance_amount: null, completion_rate_percent: null,
       variance_effect: "UNKNOWN", currency: "CNY", note: null, created_at: "", updated_at: "",
     };

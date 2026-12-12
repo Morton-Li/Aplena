@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
   lazy,
@@ -13,6 +13,9 @@ import {
 import { HashRouter, Navigate, NavLink, Outlet, Route, Routes, useLocation } from "react-router-dom";
 
 import { getDomainContract } from "./shared/api/domain";
+import { createFinanceQueryClient } from "./shared/api/queryClient";
+import { FinanceRefreshContext } from "./shared/components/FinanceRefreshContext";
+import { FinanceRefreshNotice } from "./shared/components/FinanceRefreshNotice";
 import {
   ensureDefaultSettings,
   getStartupStatus,
@@ -70,15 +73,7 @@ const navigation = [
 ] as const;
 
 export function App() {
-  const [queryClient] = useState(
-    () =>
-      new QueryClient({
-        defaultOptions: {
-          queries: { retry: false, staleTime: 15_000 },
-          mutations: { retry: false },
-        },
-      }),
-  );
+  const [queryClient] = useState(createFinanceQueryClient);
 
   return (
     <QueryClientProvider client={queryClient}>
@@ -201,17 +196,20 @@ function AppBootstrap() {
   if (contractQuery.isPending || settingsQuery.isPending || startupQuery.isPending) {
     return <ApplicationFrameState title="正在汇总财务数据" detail="正在检查本地数据库与计算规则…" />;
   }
-  if (contractQuery.isError || settingsQuery.isError || startupQuery.isError) {
-    const error = contractQuery.error ?? settingsQuery.error ?? startupQuery.error;
+  const failed = [contractQuery, settingsQuery, startupQuery].filter((query) => query.isError);
+  const error = failed[0]?.error;
+  const reason = isAppError(error) ? describeError(error) : "无法读取本地财务服务，请重试。";
+  const retry = () => { for (const query of failed) void query.refetch(); };
+  if (!contractQuery.data || !settingsQuery.data || !startupQuery.data) {
     return (
       <ApplicationFrameState
         tone="error"
         title="本地财务服务暂不可用"
-        detail={isAppError(error) ? describeError(error) : "无法读取本地财务服务，请重试。"}
+        detail={reason}
         action={
           <button
             className="button button-primary"
-            onClick={() => void Promise.all([contractQuery.refetch(), settingsQuery.refetch(), startupQuery.refetch()])}
+            onClick={retry}
             type="button"
           >
             重试启动
@@ -222,7 +220,7 @@ function AppBootstrap() {
   }
 
   return (
-    <>
+    <FinanceRefreshContext.Provider value={failed.length ? { reason, retrying: failed.some((query) => query.isFetching), retry } : null}>
       <StartupReferenceRateRefresh settings={settingsQuery.data} />
       <SoftwareUpdateProvider>
         <AutomaticEntryProvider>
@@ -245,7 +243,7 @@ function AppBootstrap() {
           </Routes>
         </AutomaticEntryProvider>
       </SoftwareUpdateProvider>
-    </>
+    </FinanceRefreshContext.Provider>
   );
 }
 
@@ -281,6 +279,7 @@ function AppLayout({ currentMonth, settings }: { currentMonth: string; settings:
       <RouteScrollReset scrollContainerRef={mainContentRef} />
       <AppSidebar currentMonth={currentMonth} settings={settings} />
       <main className="main-content" ref={mainContentRef}>
+        <FinanceRefreshNotice />
         <SoftwareUpdateBanner />
         <Suspense fallback={<section className="state-card">正在打开页面…</section>}>
           <AnimatedOutlet />
@@ -305,10 +304,10 @@ function AnimatedOutlet() {
 function RouteScrollReset({ scrollContainerRef }: { scrollContainerRef: RefObject<HTMLElement | null> }) {
   const location = useLocation();
   useLayoutEffect(() => {
-    if (scrollContainerRef.current) {
+    if (!location.hash && scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
     }
-  }, [location.pathname, scrollContainerRef]);
+  }, [location.pathname, location.hash, scrollContainerRef]);
   return null;
 }
 
@@ -345,13 +344,7 @@ function ApplicationFrameState({
                 <div className="workspace-skeleton" />
               </div>
             </>
-          ) : (
-            <>
-              <strong>{title}</strong>
-              <p>{detail}</p>
-              {action}
-            </>
-          )}
+          ) : action}
         </section>
       </main>
     </div>

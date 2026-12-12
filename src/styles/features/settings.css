@@ -1,13 +1,13 @@
 /* settings workspace */
 
 .settings-card {
-  padding: 30px;
+  padding: 20px;
 }
 
 .settings-card h2 {
-  margin: 8px 0 0;
+  margin: 0;
   font-family: inherit;
-  font-size: 26px;
+  font-size: var(--card-heading-size);
 }
 
 .settings-card {
@@ -41,6 +41,7 @@
 }
 
 .software-update-card {
+  scroll-margin-top: 62px;
   margin-top: 12px;
 }
 
@@ -196,7 +197,7 @@
 .base-currency-copy h2 {
   margin: 0;
   color: var(--ink);
-  font-size: 17px;
+  font-size: var(--card-heading-size);
   font-weight: 650;
   letter-spacing: -0.01em;
 }

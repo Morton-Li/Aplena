@@ -1,26 +1,26 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
-import { entryRateInput, entryRateSnapshot, type EntryRateSnapshot } from "../../shared/api/entryRateSnapshot";
-import { importReferenceRates, queryKeys, updateActualEntry, type ExchangeRate } from "../../shared/api/finance";
-import { deriveReferenceRate, fetchEcbReferenceRates, isReferenceRateStale, SUPPORTED_CURRENCIES } from "../../shared/api/referenceRates";
+import { updateActualEntry, type ExchangeRate } from "../../shared/api/finance";
 import {
   createSpecialActualEntry,
   saveSpecialAllocation,
   saveSpecialProject,
   specialExpenseCategories,
+  specialQueryKeys,
   type SpecialActualEntry,
+  type SpecialActualEntryInput,
   type SpecialAllocation,
   type SpecialExpenseCategory,
   type SpecialProject,
 } from "../../shared/api/specials";
 import { Dialog } from "../../shared/components/Dialog";
 import { Select } from "../../shared/components/Select";
-import { describeError } from "../../shared/formatting/errors";
-import { currencyName, formatEntryRateSource, formatExchangeRate, formatMoney } from "../../shared/formatting/finance";
+import { describeError, isAppError } from "../../shared/formatting/errors";
+import { formatMoney } from "../../shared/formatting/finance";
 import { categoryLabel } from "../../shared/formatting/labels";
-import { evaluateAmountExpression } from "../monthly/amountExpression";
+import { EntryMoneyFields } from "../monthly/EntryMoneyFields";
+import { useEntryMoney } from "../monthly/useEntryMoney";
 import { defaultActualEntryDate } from "../monthly/monthlyWorkspace";
 import {
   nextSpecialMonth,
@@ -107,117 +107,108 @@ export function SpecialAllocationEditor({ project, currentMonth, existing, onClo
   </Dialog>;
 }
 
-export function SpecialActualEditor({ project, currentMonth, rates, existing, detailGroups, onClose, onSaved }: { project: SpecialProject; currentMonth: string; rates: ExchangeRate[]; existing?: SpecialActualEntry; detailGroups: string[]; onClose: () => void; onSaved: () => Promise<void> }) {
+export function SpecialActualEditor({
+  project, currentMonth, rates, rateWarning, allocationWarning, existing, detailGroups, allocations = [], onClose, onSaved,
+}: {
+  project: SpecialProject;
+  currentMonth: string;
+  rates: ExchangeRate[];
+  rateWarning?: ReactNode;
+  allocationWarning?: ReactNode;
+  existing?: SpecialActualEntry;
+  detailGroups: string[];
+  allocations?: SpecialAllocation[];
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
   const formId = useId();
   const groupListId = useId();
   const submitting = useRef(false);
   const queryClient = useQueryClient();
-  const [values, setValues] = useState<SpecialEntryValues>({
+  const [values, setValues] = useState<Omit<SpecialEntryValues, "currency">>({
     month: existing?.month ?? currentMonth,
     category: existing?.category ?? "DISCRETIONARY_BUDGET",
     occurredOn: existing?.occurred_on ?? defaultActualEntryDate(currentMonth),
     effect: existing?.effect ?? "INCREASE",
-    currency: existing?.source_currency ?? project.currency,
     detailGroup: existing?.detail_group ?? "",
     note: existing?.note ?? "",
   });
-  const [amount, setAmount] = useState(existing?.source_amount ?? "");
+  const money = useEntryMoney(project.currency, values.occurredOn, rates, existing);
   const [validation, setValidation] = useState<string | null>(null);
-  const referenceQuery = useQuery({
-    queryKey: ["ecb-reference-rates"],
-    queryFn: () => fetchEcbReferenceRates(),
-    enabled: !existing && values.currency !== project.currency,
-    retry: false,
-    staleTime: 0,
-  });
-  const cachedSnapshot = entryRateSnapshot(values.currency, project.currency, values.occurredOn, rates, existing);
-  const officialRate = deriveReferenceRate(referenceQuery.data ?? [], values.currency, project.currency);
-  const preview: EntryRateSnapshot | null = !existing && values.currency !== project.currency && officialRate && !referenceQuery.isError
-    ? { rate: officialRate.rate, observedOn: officialRate.observedOn, source: "ECB_REFERENCE" }
-    : cachedSnapshot;
-  const currencyOptions = useMemo(() => Array.from(new Set([
-    project.currency,
-    ...SUPPORTED_CURRENCIES,
-    ...rates.map((rate) => rate.currency),
-    ...(existing ? [existing.source_currency] : []),
-  ])).sort().map((value) => ({ value, label: currencyName(value) })), [existing, project.currency, rates]);
-  const amountEvaluation = evaluateAmountExpression(amount);
+  const [attempted, setAttempted] = useState(false);
+  const [confirmation, setConfirmation] = useState<SpecialAllocation | null>(null);
+  const toFreeze = !existing && values.month > currentMonth
+    ? allocations.find((allocation) => allocation.project_id === project.id && !allocation.frozen
+      && allocation.month === values.month && allocation.category === values.category)
+    : undefined;
+  const confirmed = Boolean(toFreeze && confirmation?.id === toFreeze.id && confirmation.amount === toFreeze.amount);
   const mutation = useMutation({
-    mutationFn: async (resolvedAmount: string) => {
-      let snapshot = cachedSnapshot;
-      if (!existing && values.currency !== project.currency) {
-        try {
-          const fresh = await referenceQuery.refetch();
-          if (fresh.error) throw fresh.error;
-          const observations = fresh.data ?? await fetchEcbReferenceRates();
-          const updatedRates = await importReferenceRates({ observations, currencies: [values.currency] });
-          queryClient.setQueryData(queryKeys.rates, updatedRates);
-          snapshot = entryRateSnapshot(values.currency, project.currency, values.occurredOn, updatedRates) ?? snapshot;
-        } catch (error) {
-          if (!snapshot) throw error;
-        }
-      }
-      if (!snapshot) throw new Error(`缺少 ${values.currency} 可用汇率，请在设置中补充汇率后重试。`);
-      const input = specialActualInput(project.id, values, resolvedAmount, snapshot);
-      return existing ? updateActualEntry({
-        id: existing.id,
-        monthlyItemId: existing.monthly_item_id,
-        occurredOn: input.occurredOn,
-        effect: input.effect,
-        amount: input.amount,
-        currency: input.currency,
-        ...entryRateInput(snapshot),
-        note: input.note,
-        detailGroup: input.detailGroup,
-      }) : createSpecialActualEntry(input);
+    mutationFn: (input: SpecialActualEntryInput) => {
+      if (!existing) return createSpecialActualEntry(input);
+      return updateActualEntry({
+        id: existing.id, monthlyItemId: existing.monthly_item_id, occurredOn: input.occurredOn,
+        effect: input.effect, amount: input.amount, currency: input.currency, note: input.note, detailGroup: input.detailGroup,
+        exchangeRate: input.exchangeRate, exchangeRateObservedOn: input.exchangeRateObservedOn,
+        exchangeRateSource: input.exchangeRateSource, exchangeRateRebasedFromCurrency: input.exchangeRateRebasedFromCurrency,
+        exchangeRateRebasedOn: input.exchangeRateRebasedOn,
+      });
     },
     onSuccess: onSaved,
+    onError: async (error) => {
+      if (isAppError(error) && error.error_code === "SPECIAL_FREEZE_CONFIRMATION_REQUIRED") {
+        setConfirmation(null);
+        await queryClient.invalidateQueries({ queryKey: specialQueryKeys.detail(project.id) });
+      }
+    },
     onSettled: () => { submitting.current = false; },
   });
-  const update = <Key extends keyof SpecialEntryValues>(key: Key, value: SpecialEntryValues[Key]) => setValues((current) => ({ ...current, [key]: value }));
-  const close = () => { if (!submitting.current) onClose(); };
+  const busy = mutation.isPending || money.manual.isPending;
+  const needsAllocationRetry = !existing && values.month > currentMonth && Boolean(allocationWarning);
+  const canSubmit = money.canSubmit && !needsAllocationRetry && (!toFreeze || confirmed);
+  const update = <Key extends keyof typeof values>(key: Key, value: typeof values[Key]) => {
+    if (key === "category") setConfirmation(null);
+    setValues((current) => ({ ...current, [key]: value }));
+  };
+  const close = () => { if (!submitting.current && !money.manual.isPending) onClose(); };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (submitting.current) return;
-    const error = specialEntryValidation(values);
-    if (error) { setValidation(error); return; }
-    if (!amountEvaluation.ok) { setValidation("请输入大于 0 的原币金额，最多两位小数；也可输入加减乘除算式。"); return; }
-    setValidation(null);
+    if (submitting.current || !canSubmit || !money.snapshot) return;
+    const draft = { ...values, currency: money.currency };
+    const error = specialEntryValidation(draft);
+    setAttempted(true);
+    setValidation(error);
+    if (error || !money.evaluation.ok) return;
+    const input = specialActualInput(project.id, draft, money.evaluation.amount, money.snapshot);
+    if (toFreeze) input.confirmedAllocation = { id: toFreeze.id, amount: toFreeze.amount };
     submitting.current = true;
-    mutation.mutate(amountEvaluation.amount);
+    mutation.mutate(input);
   };
   return <Dialog className="entry-dialog special-entry-dialog" eyebrow={project.name} title={existing ? "编辑支出或退款" : project.archived ? "补录支出或退款" : "添加支出或退款"} onClose={close} footer={<>
-    <button className="button button-quiet" disabled={mutation.isPending} onClick={close} type="button">取消</button>
-    <button className="button button-primary" disabled={mutation.isPending} form={formId} type="submit">{mutation.isPending ? "保存中…" : "保存条目"}</button>
+    <button className="button button-quiet" disabled={busy} onClick={close} type="button">取消</button>
+    <button className="button button-primary" disabled={busy || !canSubmit} form={formId} type="submit">{mutation.isPending ? "保存中…" : "保存条目"}</button>
   </>}>
+    {rateWarning}
+    {needsAllocationRetry && allocationWarning}
     <form id={formId} noValidate onSubmit={submit}>
       <div className="entry-detail-grid">
-        <label>发生月份<input disabled={Boolean(existing) || mutation.isPending} onChange={(event) => {
+        <label>发生月份<input disabled={Boolean(existing) || busy} onChange={(event) => {
+          setConfirmation(null);
           const month = event.target.value;
           setValues((current) => ({ ...current, month, occurredOn: validSpecialMonth(month) ? defaultActualEntryDate(month) : "" }));
         }} type="month" value={values.month} /></label>
-        <label>支出分类<Select ariaLabel="实际条目支出分类" disabled={Boolean(existing) || mutation.isPending} onChange={(value) => update("category", value as SpecialExpenseCategory)} options={specialExpenseCategories.map((value) => ({ value, label: categoryLabel(value) }))} value={values.category} /></label>
-        <label>实际日期<input disabled={mutation.isPending} max={specialMonthLastDate(values.month)} min={`${values.month}-01`} onChange={(event) => update("occurredOn", event.target.value)} type="date" value={values.occurredOn} /></label>
-        <label>类型<Select ariaLabel="专项条目类型" disabled={mutation.isPending} onChange={(value) => update("effect", value as SpecialEntryValues["effect"])} options={[{ value: "INCREASE", label: "支出" }, { value: "DECREASE", label: "退款" }]} value={values.effect} /></label>
+        <label>支出分类<Select ariaLabel="实际条目支出分类" disabled={Boolean(existing) || busy} onChange={(value) => update("category", value as SpecialExpenseCategory)} options={specialExpenseCategories.map((value) => ({ value, label: categoryLabel(value) }))} value={values.category} /></label>
+        <label>实际日期<input disabled={busy} max={specialMonthLastDate(values.month)} min={`${values.month}-01`} onChange={(event) => update("occurredOn", event.target.value)} type="date" value={values.occurredOn} /></label>
+        <label>类型<Select ariaLabel="专项条目类型" disabled={busy} onChange={(value) => update("effect", value as SpecialEntryValues["effect"])} options={[{ value: "INCREASE", label: "支出" }, { value: "DECREASE", label: "退款" }]} value={values.effect} /></label>
       </div>
-      <div className="entry-money-grid">
-        <label>币种<Select ariaLabel="专项条目币种" disabled={Boolean(existing) || mutation.isPending} onChange={(value) => update("currency", value)} options={currencyOptions} value={values.currency} /></label>
-        <label>原币金额<input autoFocus data-dialog-initial-focus disabled={mutation.isPending} inputMode="text" maxLength={120} onChange={(event) => setAmount(event.target.value)} placeholder="例如 120+35.50" spellCheck={false} value={amount} /><small>{/[+\-*/×÷()（）]/.test(amount) && amountEvaluation.ok ? `计算结果：${formatMoney(amountEvaluation.amount, values.currency)}` : "支持加减乘除和括号；保存时只记录计算结果。"}</small></label>
-      </div>
-      <div className="entry-rate-snapshot" aria-live="polite">
-        <span>本次汇率快照</span>
-        {preview ? <>
-          <strong>1 {values.currency} = {formatExchangeRate(preview.rate)} {project.currency}</strong>
-          <small>
-            {formatEntryRateSource(preview.source, preview.observedOn, preview.rebasedFromCurrency, preview.rebasedOn)}
-            {preview.source === "ECB_REFERENCE" && isReferenceRateStale(preview.observedOn) && " · 数据日期较早"}
-            {existing ? " · 编辑沿用原快照" : " · 保存后固定"}
-          </small>
-        </> : <><strong>{referenceQuery.isFetching ? "正在读取官方汇率…" : "暂无可用汇率"}</strong><small>可到<Link to="/settings">设置</Link>补充备用汇率，再保存条目。</small></>}
-      </div>
-      <label>明细组（可选）<input disabled={mutation.isPending} list={groupListId} maxLength={200} onChange={(event) => update("detailGroup", event.target.value)} placeholder="例如 住宿、材料、施工" value={values.detailGroup} /><small>同一专项可复用明细组；清空后归为未分组。</small></label>
+      {toFreeze && <div className="special-freeze-notice">
+        <p>保存这笔实际将冻结 {toFreeze.month} 的{categoryLabel(toFreeze.category)}分配 {formatMoney(toFreeze.amount, project.currency)}，以后不能调整或删除分配。删除该条目也不会解冻。</p>
+        <label className="check-row"><input type="checkbox" checked={confirmed} disabled={busy}
+          onChange={(event) => setConfirmation(event.target.checked ? toFreeze : null)} />确认冻结这笔未来分配</label>
+      </div>}
+      <EntryMoneyFields money={money} attempted={attempted} disabled={busy} currencyLabel="专项条目币种" />
+      <label>明细组（可选）<input disabled={busy} list={groupListId} maxLength={200} onChange={(event) => update("detailGroup", event.target.value)} placeholder="例如 住宿、材料、施工" value={values.detailGroup} /><small>同一专项可复用明细组；清空后归为未分组。</small></label>
       <datalist id={groupListId}>{detailGroups.map((group) => <option key={group} value={group} />)}</datalist>
-      <label>条目备注（可选）<textarea disabled={mutation.isPending} onChange={(event) => update("note", event.target.value)} rows={2} value={values.note} /></label>
+      <label>条目备注（可选）<textarea disabled={busy} onChange={(event) => update("note", event.target.value)} rows={2} value={values.note} /></label>
       {existing && <p className="chart-note">此条目属于 {existing.month} 的月工作区。编辑继续使用原币种和汇率快照；月份与分类保持原归属。</p>}
     </form>
     {(validation || mutation.isError) && <div className="inline-error" role="alert">{validation ?? describeError(mutation.error)}</div>}

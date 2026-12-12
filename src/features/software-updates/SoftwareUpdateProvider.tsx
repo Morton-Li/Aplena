@@ -9,6 +9,7 @@ import {
 } from "react";
 import { NavLink } from "react-router-dom";
 
+import { describeError, isAppError } from "../../shared/formatting/errors";
 import { Dialog } from "../../shared/components/Dialog";
 import {
   SOFTWARE_UPDATE_STATUS_EVENT,
@@ -169,7 +170,8 @@ export function SoftwareUpdateBanner() {
 }
 
 export function SoftwareUpdateRestartDialog() {
-  const { status, restart } = useSoftwareUpdate();
+  const { status, restart, actionError } = useSoftwareUpdate();
+  const [restarting, setRestarting] = useState(false);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
   const version = status?.phase === "READY_TO_RESTART" ? status.release?.version ?? null : null;
   const open = version !== null && version !== dismissedVersion;
@@ -189,8 +191,11 @@ export function SoftwareUpdateRestartDialog() {
           >
             稍后
           </button>
-          <button className="button button-primary" onClick={() => void restart()} type="button">
-            立即重启
+          <button className="button button-primary" disabled={restarting} onClick={() => {
+            setRestarting(true);
+            void restart().finally(() => setRestarting(false));
+          }} type="button">
+            {restarting ? "正在重启…" : "立即重启"}
           </button>
         </>
       }
@@ -200,6 +205,7 @@ export function SoftwareUpdateRestartDialog() {
       <p id="software-update-restart-description">
           Aplena {version} 将在重启后生效。请先保存正在编辑的内容；Aplena 不会替你自动重启。
       </p>
+      {actionError != null && <p className="inline-error" role="alert">未能重启。{isAppError(actionError) && describeError(actionError)}可再次尝试或稍后手动重启。</p>}
     </Dialog>
   );
 }

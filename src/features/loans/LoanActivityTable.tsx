@@ -12,7 +12,7 @@ export function LoanActivityTable({ detail, onEdit, onDelete }: {
     ...detail.payments.map((record) => ({ kind: "payment" as const, record })),
   ].sort((left, right) => right.record.occurred_on.localeCompare(left.record.occurred_on)
     || right.record.updated_at.localeCompare(left.record.updated_at) || left.record.id.localeCompare(right.record.id));
-  if (activities.length === 0) return <p className="loan-empty-copy">{borrowed ? "还没有借入或偿还记录。" : "还没有借出或归还记录。"}</p>;
+  if (activities.length === 0 && detail.loan.opening_only) return <p className="loan-empty-copy">{borrowed ? "还没有借入或偿还记录。" : "还没有借出或归还记录。"}</p>;
   const currency = detail.loan.currency;
   return <div className="table-scroll loan-table-scroll"><table className="data-table">
     <caption className="sr-only">{borrowed ? "借入与偿还记录" : "借出与归还记录"}</caption>
@@ -32,6 +32,15 @@ export function LoanActivityTable({ detail, onEdit, onDelete }: {
           <button className="text-button danger-text" onClick={() => onDelete(activity)} type="button">删除</button>
         </div></td>
       </tr>;
-    })}</tbody>
+    })}
+      {!detail.loan.opening_only && <tr>
+        <th scope="row">{detail.loan.started_on}<small>合同起始本金</small></th>
+        <td><span className="loan-activity-kind loan-activity-advance">{borrowed ? "首次借入" : "首次借出"}</span></td>
+        <td>{formatMoney(detail.loan.principal, currency)}</td>
+        <td>—</td><td>—</td>
+        <td>{formatMoney(detail.loan.principal, currency)}</td>
+        <td>只读</td>
+      </tr>}
+    </tbody>
   </table></div>;
 }

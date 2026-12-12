@@ -29,6 +29,7 @@ import {
 import { describeError } from "../../shared/formatting/errors";
 import { formatMoney } from "../../shared/formatting/finance";
 import { Dialog } from "../../shared/components/Dialog";
+import { refreshFinancialQueries } from "../automatic/refreshFinancialQueries";
 import { EmptyState } from "../../shared/components/EmptyState";
 import { Select } from "../../shared/components/Select";
 import { QueryErrorState } from "../../shared/components/QueryState";
@@ -115,15 +116,6 @@ export function RecurringRulesPanel({ targetMonth }: { targetMonth: string }) {
           (item.note ?? "").toLocaleLowerCase().includes(needle)),
     );
   }, [category, plansQuery.data, search]);
-
-  const refreshPlans = async () => {
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: queryKeys.plans }),
-      queryClient.invalidateQueries({ queryKey: ["month-preview"] }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.budgetProjection }),
-      queryClient.invalidateQueries({ queryKey: automaticQueryKeys.policies }),
-    ]);
-  };
 
   return (
     <section className="recurring-rules-panel recurring-rules-panel-open">
@@ -250,7 +242,7 @@ export function RecurringRulesPanel({ targetMonth }: { targetMonth: string }) {
           onSaved={async (message) => {
             setEditor(null);
             setFeedback(message);
-            await refreshPlans();
+            await refreshFinancialQueries(queryClient, { kind: "rule" });
           }}
         />
       )}
@@ -261,7 +253,7 @@ export function RecurringRulesPanel({ targetMonth }: { targetMonth: string }) {
           onDeleted={async () => {
             setDeleting(null);
             setFeedback("周期规则已删除，关联历史快照已保留。");
-            await refreshPlans();
+            await refreshFinancialQueries(queryClient, { kind: "rule", deleted: true });
           }}
         />
       )}
@@ -322,6 +314,7 @@ function PlanEditor({
   const signature = JSON.stringify([targetMonth, values]);
   const [preview, setPreview] = useState<{ signature: string; data: PlanPreview } | null>(null);
   const savedRule = useRef<PlanItem | null>(existing);
+  const committedInput = useRef<string | null>(null);
   const saveGuard = useRef(false);
   const previewGuard = useRef(false);
   const [policySaveError, setPolicySaveError] = useState<unknown>(null);
@@ -354,8 +347,14 @@ function PlanEditor({
   const saveMutation = useMutation<PlanItem, Error, PlanValues>({
     mutationFn: async (value: PlanValues) => {
       setPolicySaveError(null);
-      const item = savedRule.current ? await updatePlanItem(toInput(value)) : await createPlanItem(toInput(value));
+      const input = toInput(value);
+      // The rule and its automatic policy are separate commands. When retrying
+      // an unchanged draft, only write the step that failed.
+      const item = savedRule.current && committedInput.current === JSON.stringify(input)
+        ? savedRule.current
+        : savedRule.current ? await updatePlanItem(input) : await createPlanItem(input);
       savedRule.current = item;
+      committedInput.current = JSON.stringify({ ...input, id: item.id });
       if (value.automaticEnabled || policy) {
         try {
           await saveAutomaticEntryPolicy({
@@ -365,8 +364,7 @@ function PlanEditor({
           });
         } catch (caught) {
           setPolicySaveError(caught);
-          await queryClient.invalidateQueries({ queryKey: queryKeys.plans });
-          await queryClient.invalidateQueries({ queryKey: automaticQueryKeys.policies });
+          await refreshFinancialQueries(queryClient, { kind: "rule" });
           throw new Error("周期规则已保存，但自动入账设置未保存。请重试保存，已有规则不会重复创建。", { cause: caught });
         }
       }
@@ -428,7 +426,7 @@ function PlanEditor({
             <label>计划金额<input inputMode="decimal" {...form.register("plannedAmount")} />{form.formState.errors.plannedAmount && <em>{form.formState.errors.plannedAmount.message}</em>}</label>
             <label>币种<Controller control={form.control} name="currency" render={({ field, fieldState }) => <Select ariaLabel="币种" invalid={fieldState.invalid} value={field.value} onChange={field.onChange} onBlur={field.onBlur} ref={field.ref} options={rates.map((rate) => ({ value: rate.currency, label: rate.currency, description: rate.is_base_currency ? "本位币" : `1 ${rate.currency} = ${rate.rate} ${settings.base_currency}` }))} />} /></label>
             <label>周期（月）<input type="number" min="1" step="1" {...form.register("periodMonths", { valueAsNumber: true })} />{form.formState.errors.periodMonths && <em>{form.formState.errors.periodMonths.message}</em>}</label>
-            <label>开始日期<input type="date" {...form.register("startDate")} /></label>
+            <label>开始日期<input type="date" aria-invalid={Boolean(form.formState.errors.startDate)} {...form.register("startDate")} />{form.formState.errors.startDate && <em role="alert">{form.formState.errors.startDate.message}</em>}</label>
             <label>结束日期（可选）<input type="date" {...form.register("endDate")} />{form.formState.errors.endDate && <em>{form.formState.errors.endDate.message}</em>}</label>
           </div>
           {values.periodMonths !== 1 && (

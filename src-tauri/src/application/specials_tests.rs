@@ -65,6 +65,7 @@ fn actual(
     group: Option<&str>,
 ) -> SpecialActualEntryInputDto {
     SpecialActualEntryInputDto {
+        confirmed_allocation: None,
         project_id: project.id.clone(),
         month: month.to_owned(),
         category: category.to_owned(),
@@ -122,6 +123,8 @@ async fn distinguishes_absent_actual_from_a_recorded_zero_net_and_unallocated_bu
     assert_eq!(monthly.len(), 1);
     assert_eq!(monthly[0].item_origin, "SPECIAL_PROJECT");
     assert_eq!(monthly[0].item_source, "ACTUAL_ONLY");
+    assert!(!monthly[0].has_plan_baseline);
+    assert!(monthly[0].can_add_entry);
     assert_eq!(monthly[0].actual_amount.as_deref(), Some("0.00"));
     assert_eq!(monthly[0].actual_entry_count, 2);
     assert_eq!(monthly[0].variance_amount, None);
@@ -140,6 +143,13 @@ async fn promotes_the_canonical_container_without_copying_actuals_or_plan_amount
             "600.00",
             Some("住宿"),
         ))
+        .await
+        .unwrap();
+    service
+        .update_monthly_note(super::dto::MonthlyNoteInputDto {
+            id: entry.monthly_item_id.clone(),
+            note: Some("住宿订金".to_owned()),
+        })
         .await
         .unwrap();
     let input = allocation(&project, "2026-06", "ESSENTIAL_EXPENSE", "1000.00");
@@ -194,6 +204,9 @@ async fn promotes_the_canonical_container_without_copying_actuals_or_plan_amount
         .find(|item| item.id == entry.monthly_item_id)
         .unwrap();
     assert_eq!(promoted.item_source, "PLANNED");
+    assert!(promoted.has_plan_baseline);
+    assert!(promoted.can_add_entry);
+    assert_eq!(promoted.note.as_deref(), Some("住宿订金"));
     assert_eq!(promoted.source_plan_item_id, None);
     assert_eq!(
         promoted.source_special_project_id.as_deref(),
@@ -709,6 +722,95 @@ async fn locks_the_project_currency_before_any_monthly_fact_and_keeps_snapshot_n
 }
 
 #[tokio::test]
+async fn future_allocation_requires_confirmation_of_the_current_amount_only_on_first_freeze() {
+    let service = FinanceService::with_clock(
+        open_memory_database().await.unwrap(),
+        std::sync::Arc::new(super::clock::FixedClock("2026-12-12".parse().unwrap())),
+    )
+    .unwrap();
+    service.ensure_default_settings().await.unwrap();
+    let project = project(&service, "500").await;
+    let month = "2027-01";
+    let category = "ESSENTIAL_EXPENSE";
+    let saved = service
+        .save_special_allocation(allocation(&project, month, category, "200"))
+        .await
+        .unwrap();
+    let mut input = actual(&project, month, category, "INCREASE", "10", None);
+    let confirmation = |amount: &str| super::specials::ConfirmedAllocationDto {
+        id: saved.id.clone(),
+        amount: amount.to_owned(),
+    };
+    for consent in [
+        None,
+        Some(confirmation("100.00")),
+        Some(super::specials::ConfirmedAllocationDto {
+            id: uuid::Uuid::new_v4().to_string(),
+            amount: saved.amount.clone(),
+        }),
+    ] {
+        input.confirmed_allocation = consent;
+        assert_eq!(
+            service
+                .create_special_actual_entry(input.clone())
+                .await
+                .unwrap_err()
+                .error_code,
+            "SPECIAL_FREEZE_CONFIRMATION_REQUIRED"
+        );
+    }
+    let before = service
+        .get_special_project(project.id.clone())
+        .await
+        .unwrap();
+    assert!(!before.allocations[0].frozen);
+    assert!(before.entries.is_empty());
+    assert!(
+        service
+            .list_monthly_items(month.to_owned())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    input.confirmed_allocation = Some(confirmation("200.00"));
+    let entry = service
+        .create_special_actual_entry(input.clone())
+        .await
+        .unwrap();
+    service.delete_actual_entry(entry.id).await.unwrap();
+    assert!(
+        service
+            .get_special_project(project.id.clone())
+            .await
+            .unwrap()
+            .allocations[0]
+            .frozen
+    );
+    assert_eq!(
+        service
+            .delete_special_allocation(saved.id)
+            .await
+            .unwrap_err()
+            .error_code,
+        "SPECIAL_ALLOCATION_FROZEN"
+    );
+    input.confirmed_allocation = None;
+    service.create_special_actual_entry(input).await.unwrap();
+    service
+        .create_special_actual_entry(actual(
+            &project,
+            month,
+            "DISCRETIONARY_BUDGET",
+            "DECREASE",
+            "1",
+            None,
+        ))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn zero_allocation_is_a_real_baseline_and_does_not_create_actual_facts() {
     let service = service().await;
     let project = project(&service, "0.00").await;
@@ -724,9 +826,38 @@ async fn zero_allocation_is_a_real_baseline_and_does_not_create_actual_facts() {
     assert_eq!(report.planned_item_count, 1);
     assert_eq!(report.expense.planned, "0.00");
     assert_eq!(report.expense.actual_to_date, None);
-    let detail = service.get_special_project(project.id).await.unwrap();
+    assert!(report.projects[0].has_plan_baseline);
+    assert_eq!(report.projects[0].variance_amount, None);
+    let detail = service
+        .get_special_project(project.id.clone())
+        .await
+        .unwrap();
     assert_eq!(detail.project.actual_net_amount, None);
     assert!(detail.entries.is_empty());
+
+    service
+        .create_special_actual_entry(actual(
+            &project,
+            "2026-06",
+            "FIXED_COMMITMENT_EXPENSE",
+            "INCREASE",
+            "80",
+            None,
+        ))
+        .await
+        .unwrap();
+    let item = service
+        .list_monthly_items("2026-06".to_owned())
+        .await
+        .unwrap()
+        .remove(0);
+    assert!(item.has_plan_baseline);
+    assert_eq!(item.completion_rate_percent, None);
+    assert_eq!(item.variance_amount.as_deref(), Some("80.00"));
+    let report = service.month_analytics("2026-06".to_owned()).await.unwrap();
+    assert!(report.projects[0].has_plan_baseline);
+    assert_eq!(report.projects[0].variance_amount, item.variance_amount);
+    assert_eq!(report.important_variances, report.projects);
 }
 
 #[tokio::test]
@@ -828,4 +959,72 @@ async fn batched_project_summaries_preserve_absence_refunds_archives_and_large_t
         Some("184467440737095516.14")
     );
     assert_eq!(summary.remaining_budget, "-184467440737095516.14");
+
+    let monthly = service
+        .list_monthly_items("2000-06".to_owned())
+        .await
+        .unwrap();
+    let item = monthly
+        .iter()
+        .find(|item| item.source_special_project_id.as_deref() == Some(&large.id))
+        .unwrap();
+    assert_eq!(item.actual_amount, summary.actual_net_amount);
+    assert_eq!(item.actual_entry_count, 2);
+    let report = service.month_analytics("2000-06".to_owned()).await.unwrap();
+    let history = service.history_summary().await.unwrap();
+    assert_eq!(history.months[0].expense, report.expense);
+    assert_eq!(
+        report
+            .projects
+            .iter()
+            .find(|p| p.monthly_item_id == item.id)
+            .unwrap()
+            .actual_amount,
+        summary.actual_net_amount
+    );
+
+    // The detail read and subsequent correction must remain available.
+    let entries = service.list_actual_entries(item.id.clone()).await.unwrap();
+    assert_eq!(entries.len(), 2);
+    service
+        .delete_actual_entry(entries[0].id.clone())
+        .await
+        .unwrap();
+    let updated = service
+        .update_monthly_note(super::dto::MonthlyNoteInputDto {
+            id: item.id.clone(),
+            note: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        updated.actual_amount.as_deref(),
+        Some("92233720368547758.07")
+    );
+    for _ in 0..3 {
+        service
+            .create_special_actual_entry(actual(
+                &large,
+                "2000-06",
+                "ESSENTIAL_EXPENSE",
+                "DECREASE",
+                "92233720368547758.07",
+                None,
+            ))
+            .await
+            .unwrap();
+    }
+    let corrected = service.get_special_project(large.id.clone()).await.unwrap();
+    let item = service
+        .list_monthly_items("2000-06".to_owned())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|v| v.id == item.id)
+        .unwrap();
+    assert_eq!(
+        item.actual_amount.as_deref(),
+        Some("-184467440737095516.14")
+    );
+    assert_eq!(item.actual_amount, corrected.project.actual_net_amount);
 }

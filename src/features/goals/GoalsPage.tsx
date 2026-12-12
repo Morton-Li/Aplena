@@ -20,6 +20,7 @@ import {
   isValidMonth,
   monthLabel,
 } from "../../shared/formatting/finance";
+import { parseCents, sharePercent, sumAmounts } from "../../shared/formatting/amounts";
 import { categoryLabel } from "../../shared/formatting/labels";
 import { RecurringRulesPanel } from "./RecurringRulesPanel";
 
@@ -36,9 +37,20 @@ export function GoalsPage() {
   if (projectionQuery.isError || plansQuery.isError) {
     const error = projectionQuery.error ?? plansQuery.error;
     const reviewLoanPlan = isAppError(error) && error.error_code === "LOAN_PLAN_REVIEW_REQUIRED";
-    const targetMonth = reviewLoanPlan ? error.params?.targetMonth : undefined;
+    const targetMonth = (isAppError(error) ? error.params?.targetMonth : undefined) ?? projectionQuery.data?.target_month;
+    const missingRate = isAppError(error) && error.error_code === "MISSING_EXCHANGE_RATE";
     return <>
-      <section className="state-card state-card-error"><span role="alert">{describeError(error)}</span>{reviewLoanPlan && <Link className="button button-secondary" to="/loans">核对借贷计划</Link>}</section>
+      <header className="page-header compact-header"><div><h1>配置预算</h1></div></header>
+      <section className="state-card state-card-error">
+        <p role="alert">{describeError(error)}</p>
+        <div className="form-actions">
+          <button type="button" className="button button-secondary"
+            disabled={projectionQuery.isFetching || plansQuery.isFetching}
+            onClick={() => void Promise.all([projectionQuery.refetch(), plansQuery.refetch()])}>重试预算</button>
+          {reviewLoanPlan && <Link className="button button-secondary" to="/loans">核对借贷计划</Link>}
+          {missingRate && <Link className="button button-secondary" to="/settings">补充汇率</Link>}
+        </div>
+      </section>
       {isValidMonth(targetMonth) && <RecurringRulesPanel key="rules" targetMonth={targetMonth} />}
     </>;
   }
@@ -102,6 +114,7 @@ interface BudgetCategorySlice {
   code: string;
   label: string;
   chartLabel: string;
+  percent: string | null;
   amount: string;
   value: number;
   color: string;
@@ -210,8 +223,17 @@ function ExpenseCategorySummary({
           dataLabel={`${projection.target_month}支出类型占比明细`}
           front={(
             <>
-              <PieAnalyticsChart option={option} label={`${projection.target_month}支出类型金额占比饼图`} height={292} />
-              <p className="chart-note">仅比较必要支出、固定承诺支出与自主性预算，不混合收入。</p>
+              <PieAnalyticsChart option={option} label={`${projection.target_month}支出类型金额占比饼图`} height={190} />
+              <ul className="budget-share-legend" aria-label="各类支出占比">
+                {slices.map((slice) => (
+                  <li key={slice.code}>
+                    <span style={{ backgroundColor: slice.color }} aria-hidden="true" />
+                    <span>{slice.chartLabel}</span>
+                    <strong>{formatMoney(slice.amount, projection.base_currency)}</strong>
+                    <span>{formatPercent(slice.percent)}</span>
+                  </li>
+                ))}
+              </ul>
             </>
           )}
           back={<ExpenseCategoryDataTable slices={slices} currency={projection.base_currency} />}
@@ -226,7 +248,6 @@ function ExpenseCategorySummary({
 }
 
 function ExpenseCategoryDataTable({ slices, currency }: { slices: BudgetCategorySlice[]; currency: string }) {
-  const total = slices.reduce((sum, slice) => sum + slice.value, 0);
   return (
     <table className="data-table">
       <caption className="sr-only">支出类型占比明细</caption>
@@ -235,7 +256,7 @@ function ExpenseCategoryDataTable({ slices, currency }: { slices: BudgetCategory
         <tr key={slice.code}>
           <th>{slice.label}</th>
           <td>{formatMoney(slice.amount, currency)}</td>
-          <td>{formatPercent(((slice.value / total) * 100).toFixed(2))}</td>
+          <td>{formatPercent(slice.percent)}</td>
         </tr>
       ))}</tbody>
     </table>
@@ -249,9 +270,10 @@ function expenseCategorySlices(projection: BudgetProjection): BudgetCategorySlic
     { code: "DISCRETIONARY_BUDGET", chartLabel: "自主预算", amount: projection.discretionary_budget, color: "#a78bfa" },
   ];
 
+  const total = sumAmounts(categories.map(({ amount }) => amount));
   return categories.flatMap((category) => {
     const value = decimalValue(category.amount) ?? 0;
-    return value > 0 ? [{ ...category, label: categoryLabel(category.code), value }] : [];
+    return value > 0 ? [{ ...category, label: categoryLabel(category.code), value, percent: sharePercent(total, parseCents(category.amount)) }] : [];
   });
 }
 
@@ -261,26 +283,14 @@ function expenseCategoryOption(slices: BudgetCategorySlice[], currency: string) 
       trigger: "item",
       valueFormatter: (value: number | string) => formatMoney(String(value ?? 0), currency),
     },
-    legend: {
-      type: "scroll",
-      bottom: 0,
-      left: "center",
-      textStyle: { color: "#64748b", fontSize: 11 },
-    },
     series: [{
       name: "支出类型",
       type: "pie",
-      radius: ["42%", "70%"],
-      center: ["50%", "45%"],
+      radius: ["52%", "90%"],
+      center: ["50%", "50%"],
       avoidLabelOverlap: true,
       itemStyle: { borderColor: "#ffffff", borderWidth: 2, borderRadius: 4 },
-      label: {
-        position: "inside",
-        color: "#ffffff",
-        fontSize: 11,
-        fontWeight: 700,
-        formatter: "{d}%",
-      },
+      label: { show: false },
       labelLine: { show: false },
       data: slices.map((slice) => ({
         name: slice.chartLabel,

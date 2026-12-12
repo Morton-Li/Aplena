@@ -116,7 +116,7 @@
   color: #111827;
   font-size: clamp(20px, 2vw, 27px);
   font-weight: 650;
-  font-variant-numeric: tabular-nums lining-nums;
+  font-variant-numeric: var(--amount-font-variant);
   letter-spacing: -0.025em;
   overflow-wrap: anywhere;
 }

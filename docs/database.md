@@ -12,10 +12,10 @@ SQLite 使用 STRICT 表、外键及 WAL。金额以分为单位存入 64 位 `I
 | 月度事实 | `monthly_items`、`actual_entries` |
 | 专项 | `special_projects`、`special_allocations` |
 | 自动入账 | `automatic_entry_policies`、`automatic_policy_versions`、`automatic_occurrences` |
-| 借贷 | `loans`、`loan_schedule_versions`、`loan_installments`、`loan_payments`、`loan_payment_allocations`、`loan_monthly_items`、`loan_actual_links`、`loan_advances` |
+| 借贷 | `loans`、`loan_schedule_versions`、`loan_installments`、`loan_payments`、`loan_payment_allocations`、`loan_monthly_items`、`loan_actual_links`、`loan_advances`、`loan_interest_rules` |
 | 独立运行偏好 | `software_update_preferences` |
 
-最新结构共 19 张应用表，另有 SQLx 自有 `_sqlx_migrations` 和两张本金视图。总览、月报、年报、余额、逾期、净实际和下月预算均为查询投影，不建业务副本。
+最新结构共 20 张应用表，另有 SQLx 自有 `_sqlx_migrations` 和两张本金视图。总览、月报、年报、余额、逾期、净实际和下月预算均为查询投影，不建业务副本。
 
 以下只列字段与关键保护，不复制每条 SQL。除特别注明外，业务实体有 `id`，可变记录有 `created_at` / `updated_at`；精确列与索引应查看对应迁移。
 
@@ -98,15 +98,7 @@ SPECIAL_PROJECT + PLANNED → 有月分配来源
 
 ### 净实际查询
 
-`monthly_items` 不存在 `actual_amount_scaled` 或确认状态列。Store 使用 `LEFT JOIN` 聚合：
-
-```sql
-CASE WHEN COUNT(e.id) > 0 THEN
-  SUM(CASE e.effect WHEN 'INCREASE' THEN e.amount_scaled ELSE -e.amount_scaled END)
-ELSE NULL END AS derived_actual_amount_scaled
-```
-
-同时返回条目数。零条目与净额为零不能混同，净实际允许负数。
+`monthly_items` 不存实际总额。Store 将实际条目按月度项目做左连接，计算条数，并把增加和冲减换成带符号的分值。SQLite 对高、中、低三段整数分别求和，再由 Rust 用更宽的整数还原总分值。这样能精确累计多笔接近单笔上限的金额，避免直接对完整分值求和溢出。零条目返回 `null`，有条目时净额可以为零或负数。
 
 ## 专项
 

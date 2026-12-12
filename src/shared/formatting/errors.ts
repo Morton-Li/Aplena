@@ -11,6 +11,8 @@ export function describeError(value: unknown): string {
   if (isAppError(value)) {
     const currency = value.params?.currency;
     const descriptions: Record<string, string> = {
+      AMOUNT_OUT_OF_RANGE: "金额或合计超出可保存的范围，请核对对应明细。",
+      ARITHMETIC_OVERFLOW: "计算结果超出可用范围，请核对金额、汇率或计息设置。",
       BASE_CURRENCY_LOCKED: "已有月度数据、专项预算或借贷，本位币已锁定。",
       LOAN_MANAGED_ENTRY: "这是借贷关联的利息及费用，请从借贷详情调整实际还款或回款。",
       LOAN_PLAN_REVIEW_REQUIRED: "借贷计划本金与剩余本金不一致。请先核对本金往来或调整后续计划，再查看预算预测。",
@@ -45,6 +47,9 @@ export function describeError(value: unknown): string {
       INVALID_EXCHANGE_RATE_DERIVATION: "折算汇率来源或日期无效，本次实际未保存。",
       REBASED_EXCHANGE_RATE_CHANGED: "备用折算汇率已变更，请刷新汇率后重新保存。",
       MONTH_INITIALIZATION_CONFIRMATION_REQUIRED: "该月份需要明确确认后才能初始化。",
+      MONTHLY_SNAPSHOT_CONFLICT: `“${value.params?.name ?? "该规则"}”与已记录的月度实际不一致。请核对类别、方向和币种后再补预算。`,
+      SPECIAL_FREEZE_CONFIRMATION_REQUIRED: "本次录入将冻结月分配。请刷新专项并确认最新分配金额后再保存。",
+      FINANCE_REFRESH_REQUIRED: "本地财务数据未能刷新，请先重试读取再保存。",
       EMPTY_SPECIAL_PROJECT_NAME: "请输入专项名称。",
       SPECIAL_ALLOCATION_REPARENT_FORBIDDEN: "月分配不能改挂到其他专项。",
       HISTORICAL_SPECIAL_ALLOCATION_FORBIDDEN: "不能为历史月份新增预算分配；可以补录实际支出或退款。",

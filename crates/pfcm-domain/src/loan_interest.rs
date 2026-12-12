@@ -55,7 +55,7 @@ pub struct LoanInterestAccrual {
 /// Accrues over [started_on, as_of). Movements apply before accrual on their date.
 /// Calendar periods keep the original anchor; partial periods use actual days.
 /// Compound interest capitalizes unpaid interest only at completed boundaries.
-/// Decimal precision is retained until the final currency rounding.
+/// Decimal precision is retained until a payoff at the payable cent or final rounding.
 pub fn accrue_loan_interest(
     principal: Amount,
     rule: &LoanInterestRule,
@@ -102,6 +102,25 @@ pub fn accrue_loan_interest(
             pending = pending
                 .checked_sub(payment - capital_payment)
                 .ok_or_else(overflow)?;
+            // Settle at the payable cent, even partway through a period. Replay
+            // the decision on each calculation so a later correction can reopen
+            // the balance. Never waive a whole cent of unpaid interest or credit.
+            if rule.mode == LoanInterestMode::Compound
+                && balance == 0
+                && (delta < 0 || payment > Decimal::ZERO)
+            {
+                let days = Decimal::from(period_start.days_until(boundary)?);
+                let earned = period_numerator
+                    .checked_div(days)
+                    .and_then(|partial| accrued.checked_add(partial))
+                    .ok_or_else(overflow)?;
+                if Amount::from_decimal(earned)?.as_decimal() == paid {
+                    accrued = paid;
+                    period_numerator = Decimal::ZERO;
+                    capitalized = Decimal::ZERO;
+                    pending = Decimal::ZERO;
+                }
+            }
         }
         if cursor >= as_of {
             break;
@@ -289,6 +308,64 @@ mod tests {
         assert_eq!(result.accrued_interest.to_string(), "20.00");
         assert_eq!(result.remaining_interest.to_string(), "0.00");
         assert_eq!(result.overpaid_interest.to_string(), "5.00");
+    }
+
+    #[test]
+    fn compound_settlement_discards_only_subcent_residue_and_replays_new_facts() {
+        let rate = rule(
+            LoanInterestMode::Compound,
+            LoanFrequency::Month,
+            "2026-01-01",
+        );
+        let estimate = |rows: &[LoanInterestMovement], date: &str| {
+            accrue_loan_interest(
+                "100.49".parse().unwrap(),
+                &rate,
+                rows,
+                date.parse().unwrap(),
+            )
+            .unwrap()
+        };
+        let paid = movement("2026-02-01", -10_049, "1");
+        let closed = [paid];
+        for date in ["2026-02-01", "2026-05-01", "2036-01-01"] {
+            let result = estimate(&closed, date);
+            assert_eq!(result.remaining_interest, Amount::zero());
+            assert_eq!(result.accrued_interest, result.paid_interest);
+        }
+        let short = [movement("2026-02-01", -10_049, "0.99")];
+        assert_eq!(
+            estimate(&short, "2026-05-01")
+                .remaining_interest
+                .to_string(),
+            "0.02"
+        );
+        let credit = [movement("2026-02-01", -10_049, "1.01")];
+        assert_eq!(
+            estimate(&credit, "2026-05-01")
+                .overpaid_interest
+                .to_string(),
+            "0.01"
+        );
+        // A fresh advance after a partial-period payoff uses only its own interest.
+        let reopened = [
+            movement("2026-01-16", -10_049, "0.49"),
+            movement("2026-03-01", 10_051, "0"),
+        ];
+        assert_eq!(
+            estimate(&reopened, "2026-04-01")
+                .remaining_interest
+                .to_string(),
+            "1.01"
+        );
+        let late = [
+            movement("2026-01-01", 10_000, "0"),
+            movement("2026-02-01", -10_049, "1"),
+        ];
+        assert_eq!(
+            estimate(&late, "2026-03-01").remaining_interest.to_string(),
+            "2.01"
+        );
     }
 
     #[test]

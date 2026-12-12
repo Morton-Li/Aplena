@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { automaticQueryKeys, checkAutomaticEntries, type AutomaticEntryCheck } from "../../shared/api/automatic";
 import { getStartupStatus, queryKeys, type StartupStatus } from "../../shared/api/finance";
 import { AutomaticEntryContext } from "./AutomaticEntryContext";
-import { refreshAutomaticChanges } from "./refreshFinancialQueries";
+import { refreshAutomaticChanges, refreshFinancialQueries } from "./refreshFinancialQueries";
 
 export function AutomaticEntryProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
@@ -26,7 +26,12 @@ export function AutomaticEntryProvider({ children }: { children: ReactNode }) {
         await Promise.resolve();
         if (!mounted.current) return;
         const previousStartup = queryClient.getQueryData<StartupStatus>(queryKeys.startup);
-        const next = await checkAutomaticEntries();
+        const next = await checkAutomaticEntries().catch(async (caught: unknown) => {
+          // Rules commit independently. A failed check can lose its changed month
+          // list, and the next successful check may have nothing left to write.
+          if (mounted.current) await refreshFinancialQueries(queryClient, { kind: "interrupted-check" });
+          throw caught;
+        });
         if (!mounted.current) return;
         // The check may already have committed entries. A separate status read must
         // not discard its change signal, because the next check can be a no-op.

@@ -176,7 +176,7 @@ function RateSettings({ settings }: { settings: Settings }) {
   return (
     <section className="settings-card">
       <div className="settings-card-heading">
-        <div><p className="section-label">Exchange Rates</p><h2>当前汇率</h2></div>
+        <h2>当前汇率</h2>
         <div className="settings-rate-actions">
           <label className="settings-switch">
             <span className="settings-switch-copy"><strong>启动时自动更新</strong><small>每次打开 Aplena 时尝试获取最新官方汇率</small></span>
@@ -193,7 +193,7 @@ function RateSettings({ settings }: { settings: Settings }) {
           <button className="button button-secondary" disabled={syncMutation.isPending} type="button" onClick={() => syncMutation.mutate()}>{syncMutation.isPending ? "正在更新…" : "更新官方汇率"}</button>
         </div>
       </div>
-      <p className="card-copy">欧洲央行每日参考汇率通常在工作日更新；周末及节假日沿用最近有效参考日期。录入外币费用时会固化当次汇率，后续更新不会回算已经发生的费用。</p>
+      <p className="card-copy">欧洲央行每日参考汇率通常在工作日更新；周末及节假日沿用最近有效参考日期。手动录入外币时，保存使用预览中确认的汇率。后续更新不会重算既有条目。</p>
       <div className="rate-list">
         {ratesQuery.data?.map((rate) => (
           <div className="rate-row" key={rate.currency}>

@@ -1,3 +1,4 @@
+import { formatCents, sharePercent, sumAmounts } from "../../shared/formatting/amounts";
 import type { CategoryBreakdown, MonthSummary } from "../../shared/api/finance";
 
 export interface HistoryYearGroup {
@@ -76,59 +77,13 @@ function buildYearGroup(year: string, months: MonthSummary[]): HistoryYearGroup 
     actualIncome: formatCents(incomeCents),
     actualExpense: formatCents(expenseCents),
     actualNetBalance: formatCents(netCents),
-    actualSavingsRatePercent: savingsRate(incomeCents, netCents),
+    actualSavingsRatePercent: sharePercent(incomeCents, netCents),
     actualMonthCount: sortedMonths.filter((month) => month.net_balance.actual_to_date !== null).length,
     plannedMonthCount: sortedMonths.filter((month) => month.planned_item_count > 0).length,
     plannedIncome: formatCents(plannedIncome) ?? "0.00",
     plannedExpense: formatCents(plannedExpense) ?? "0.00",
     plannedNetBalance: formatCents(plannedNet) ?? "0.00",
-    plannedSavingsRatePercent: savingsRate(plannedIncome, plannedNet),
+    plannedSavingsRatePercent: sharePercent(plannedIncome, plannedNet),
     categories,
   };
-}
-
-function sumAmounts(values: Array<string | null>): bigint | null {
-  const amounts = values.map(parseCents).filter((value): value is bigint => value !== null);
-  if (amounts.length === 0) return null;
-  return amounts.reduce((total, value) => total + value, 0n);
-}
-
-function parseCents(value: string | null): bigint | null {
-  if (value === null) return null;
-  const match = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(value.trim());
-  if (!match) return null;
-  const sign = match[1] === "-" ? -1n : 1n;
-  const fractional = (match[3] ?? "").padEnd(2, "0");
-  return sign * (BigInt(match[2]) * 100n + BigInt(fractional));
-}
-
-function formatCents(value: bigint | null): string | null {
-  if (value === null) return null;
-  const sign = value < 0n ? "-" : "";
-  const absolute = value < 0n ? -value : value;
-  return `${sign}${absolute / 100n}.${String(absolute % 100n).padStart(2, "0")}`;
-}
-
-function savingsRate(incomeCents: bigint | null, netCents: bigint | null): string | null {
-  if (incomeCents === null || incomeCents <= 0n || netCents === null) return null;
-  return percentOfPositiveTotal(netCents, incomeCents);
-}
-
-function sharePercent(totalCents: bigint | null, amountCents: bigint | null): string | null {
-  if (totalCents === null || totalCents <= 0n || amountCents === null) return null;
-  return percentOfPositiveTotal(amountCents, totalCents);
-}
-
-function percentOfPositiveTotal(netCents: bigint, incomeCents: bigint): string {
-  const scaled = netCents * 10_000n;
-  const rounded = scaled >= 0n
-    ? (scaled + incomeCents / 2n) / incomeCents
-    : (scaled - incomeCents / 2n) / incomeCents;
-  return formatHundredths(rounded);
-}
-
-function formatHundredths(value: bigint): string {
-  const sign = value < 0n ? "-" : "";
-  const absolute = value < 0n ? -value : value;
-  return `${sign}${absolute / 100n}.${String(absolute % 100n).padStart(2, "0")}`;
 }

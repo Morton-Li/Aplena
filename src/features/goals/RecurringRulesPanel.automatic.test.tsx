@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { listAutomaticEntryPolicies, saveAutomaticEntryPolicy } from "../../shared/api/automatic";
 import { getDomainContract, type DomainContract } from "../../shared/api/domain";
-import { createPlanItem, getSettings, listExchangeRates, listPlanItems, previewPlanItem, updatePlanItem, type PlanItem, type Settings } from "../../shared/api/finance";
+import { createPlanItem, getSettings, listExchangeRates, listPlanItems, previewPlanItem, queryKeys, updatePlanItem, type PlanItem, type Settings } from "../../shared/api/finance";
 import { RecurringRulesPanel } from "./RecurringRulesPanel";
 
 vi.mock("../../shared/api/automatic", async () => ({
@@ -25,14 +25,13 @@ const contract: DomainContract = { categories: [{ code: "FIXED_INCOME", label: "
 const settings: Settings = { base_currency: "CNY", auto_update_exchange_rates: false, created_at: "", updated_at: "" };
 const plan: PlanItem = { id: "rule-1", name: "工资", category: "FIXED_INCOME", flow_type: "INCOME", planned_amount: "1200.00", currency: "CNY", period_months: 1, start_date: "2026-11-01", end_date: null, recognition_mode: "AMORTIZED", note: null, created_at: "", updated_at: "", history_month_count: 0 };
 
-function setup() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+function setup(client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })) {
   render(<QueryClientProvider client={client}><RecurringRulesPanel targetMonth="2026-11" /></QueryClientProvider>);
 }
 
-async function newRule() {
+async function newRule(client?: QueryClient) {
   const user = userEvent.setup();
-  setup();
+  setup(client);
   await screen.findByText("暂未配置周期规则");
   await user.click(screen.getByRole("button", { name: "新建周期规则" }));
   fireEvent.change(screen.getByLabelText("项目名称"), { target: { value: "工资" } });
@@ -105,20 +104,41 @@ describe("automatic recording rule configuration", () => {
 
   it("retries a failed policy save without creating the rule twice", async () => {
     vi.mocked(saveAutomaticEntryPolicy).mockRejectedValueOnce(new Error("policy unavailable"));
-    const user = await newRule();
+    const client = new QueryClient();
+    const previewKey = queryKeys.monthPreview("2026-11");
+    client.setQueryData(previewKey, {});
+    client.setQueryData(queryKeys.budgetProjection, {});
+    const user = await newRule(client);
     await user.click(screen.getByRole("checkbox", { name: "新月份自动记录实际条目" }));
     expect(screen.getByLabelText("首次实际收支日")).toHaveValue("2026-11-01");
     await user.click(screen.getByRole("button", { name: "预览并检查" }));
     await user.click(await screen.findByRole("button", { name: "确认保存" }));
     expect(await screen.findByText("周期规则已保存，自动入账设置尚未保存。")).toBeInTheDocument();
+    expect(client.getQueryState(previewKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(queryKeys.budgetProjection)?.isInvalidated).toBe(true);
     const retry = await screen.findByRole("button", { name: "确认保存" });
     await waitFor(() => expect(retry).toBeEnabled());
     fireEvent.click(retry);
     fireEvent.click(retry);
     await waitFor(() => expect(saveAutomaticEntryPolicy).toHaveBeenCalledTimes(2));
     expect(createPlanItem).toHaveBeenCalledTimes(1);
-    expect(updatePlanItem).toHaveBeenCalledTimes(1);
-    expect(updatePlanItem).toHaveBeenCalledWith(expect.objectContaining({ id: plan.id }));
+    expect(updatePlanItem).not.toHaveBeenCalled();
+  });
+
+  it("re-previews edited values and updates the same committed rule after a failed policy", async () => {
+    vi.mocked(saveAutomaticEntryPolicy).mockRejectedValueOnce(new Error("policy unavailable"));
+    const user = await newRule();
+    await user.click(screen.getByRole("checkbox", { name: "新月份自动记录实际条目" }));
+    await user.click(screen.getByRole("button", { name: "预览并检查" }));
+    await user.click(await screen.findByRole("button", { name: "确认保存" }));
+    await screen.findByText("周期规则已保存，自动入账设置尚未保存。");
+    await waitFor(() => expect(screen.getByLabelText("计划金额")).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("计划金额"), { target: { value: "999.00" } });
+    await user.click(screen.getByRole("button", { name: "预览并检查" }));
+    await user.click(await screen.findByRole("button", { name: "确认保存" }));
+    await waitFor(() => expect(saveAutomaticEntryPolicy).toHaveBeenCalledTimes(2));
+    expect(createPlanItem).toHaveBeenCalledTimes(1);
+    expect(updatePlanItem).toHaveBeenCalledWith(expect.objectContaining({ id: plan.id, plannedAmount: "999.00" }));
   });
 
   it("keeps a PAYMENT rule's payment anchor even when its one-month recognition control is hidden", async () => {
