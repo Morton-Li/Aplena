@@ -69,14 +69,7 @@ export function GoalsPage() {
           <h1>配置预算</h1>
           <p>汇总周期规则与专项在 {monthLabel(projection.target_month)} 的预计收支与储蓄结果。</p>
         </div>
-        <div className="header-actions">
-          <button className="text-button" type="button" onClick={() => {
-            const rules = document.getElementById("recurring-rules");
-            rules?.focus({ preventScroll: true });
-            rules?.scrollIntoView?.({ block: "start" });
-          }}>管理周期规则 ↓</button>
-          <div className="goal-month-badge"><span>预算期间</span><strong>{projection.target_month}</strong><small>由系统自动推进</small></div>
-        </div>
+        <div className="goal-month-badge"><span>预算期间</span><strong>{projection.target_month}</strong><small>由系统自动推进</small></div>
       </header>
 
       <div className="goal-overview-grid">

@@ -281,15 +281,6 @@
   font-size: 10px;
 }
 
-.goal-page-header .header-actions {
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.recurring-rules-panel {
-  scroll-margin-top: 18px;
-}
-
 .budget-share-legend {
   display: grid;
   gap: 6px;

@@ -118,7 +118,7 @@ export function RecurringRulesPanel({ targetMonth }: { targetMonth: string }) {
   }, [category, plansQuery.data, search]);
 
   return (
-    <section id="recurring-rules" tabIndex={-1} className="recurring-rules-panel recurring-rules-panel-open">
+    <section className="recurring-rules-panel recurring-rules-panel-open">
       <header className="recurring-rules-header">
         <div className="recurring-rules-title">
           <p className="eyebrow">可选增强</p>
