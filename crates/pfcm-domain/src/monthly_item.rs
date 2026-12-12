@@ -224,14 +224,15 @@ impl MonthlyItem {
     }
 
     pub const fn has_plan_baseline(&self) -> bool {
-        match self.item_origin {
-            MonthlyItemOrigin::PlanLinked => true,
-            MonthlyItemOrigin::Manual => false,
-            MonthlyItemOrigin::SpecialProject => {
-                matches!(self.item_source, MonthlyItemSource::Planned)
-            }
-        }
+        matches!(self.item_source, MonthlyItemSource::Planned)
     }
+
+    pub const fn has_entry_source(&self) -> bool {
+        matches!(self.item_origin, MonthlyItemOrigin::Manual)
+            || self.source_plan_item_id.is_some()
+            || self.source_special_project_id.is_some()
+    }
+
     pub fn item_name(&self) -> &str {
         &self.item_name
     }

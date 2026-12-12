@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     str::FromStr,
     sync::Arc,
 };
@@ -8,7 +8,7 @@ use chrono::Utc;
 use pfcm_domain::{
     ActualEntry, ActualEntryEffect, ActualEntryOrigin, Amount, CalendarDate, Category,
     CurrencyCode, ExchangeRate, MonthlyItem, PlanItem, ProjectionInput, RecognitionMode, Settings,
-    YearMonth, calculate_budget_projection, create_monthly_snapshot, is_recognized_in,
+    YearMonth, calculate_budget_projection,
 };
 use rust_decimal::{Decimal, RoundingStrategy};
 use tokio::sync::RwLock;
@@ -26,12 +26,13 @@ use super::{
         ActualEntryDto, ActualEntryInputDto, BudgetProjectionDto, DeleteManualMonthlyItemInputDto,
         DeletePlanItemDto, ExchangeRateDto, ExchangeRateUpsertDto, HistoryAnalyticsDto,
         HistorySummaryDto, InitializeMonthDto, InitializeMonthInputDto, ManualMonthlyItemInputDto,
-        MonthAnalyticsDto, MonthInitializationStatusDto, MonthPreviewDto, MonthPreviewItemDto,
-        MonthlyItemDto, MonthlyNoteInputDto, PlanItemDto, PlanItemInputDto, RateOverrideDto,
+        MonthAnalyticsDto, MonthInitializationStatusDto, MonthPreviewDto, MonthlyItemDto,
+        MonthlyNoteInputDto, PlanItemDto, PlanItemInputDto, RateOverrideDto,
         ReferenceRateImportDto, SettingsDto, SettingsInputDto, StartupStatusDto,
         StopPlanItemRequestDto,
     },
     error::AppError,
+    monthly_snapshots::PreparedMonth,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,7 +149,15 @@ impl FinanceService {
                 initialization
                     .ok_or_else(|| AppError::business("SETUP_REQUIRED", "error.setup_required"))
             });
-        let special_initialization = self.initialize_special_month_unlocked(month).await;
+        // A missing rule rate must not block independent special allocations.
+        let special_initialization = if normal_initialization
+            .as_ref()
+            .is_err_and(|error| error.error_code == "MISSING_EXCHANGE_RATE")
+        {
+            self.initialize_special_month_unlocked(month).await
+        } else {
+            Ok(0)
+        };
         let mut status = self.startup_status.write().await;
         status.current_month = month.to_string();
         let special_count = match special_initialization {
@@ -160,8 +169,7 @@ impl FinanceService {
             }
         };
         match normal_initialization {
-            Ok(mut initialization) => {
-                initialization.created_count += special_count;
+            Ok(initialization) => {
                 let changed = initialization.created_count > 0;
                 status.initialization = Some(initialization);
                 status.error = None;
@@ -483,29 +491,14 @@ impl FinanceService {
     pub async fn list_monthly_items(&self, month: String) -> Result<Vec<MonthlyItemDto>, AppError> {
         let _operation = self.operation_gate.read().await;
         let month = parse_month(&month, "month")?;
-        let mut items: Vec<_> = self
+        Ok(self
             .current_store()
             .await
             .list_monthly_items(month)
-            .await
-            .map_err(AppError::from)?
+            .await?
             .into_iter()
             .map(monthly_item_dto)
-            .collect();
-        let store = self.current_store().await;
-        let links: Vec<(String, String)> =
-            sqlx::query_as("SELECT monthly_item_id,loan_id FROM loan_monthly_items WHERE month=?")
-                .bind(month.database_anchor())
-                .fetch_all(store.pool())
-                .await
-                .map_err(|e| AppError::from(crate::infrastructure::StoreError::Database(e)))?;
-        for item in &mut items {
-            item.source_loan_id = links
-                .iter()
-                .find(|(id, _)| id == &item.id)
-                .map(|(_, loan)| loan.clone());
-        }
-        Ok(items)
+            .collect())
     }
 
     pub async fn create_manual_monthly_item(
@@ -574,10 +567,7 @@ impl FinanceService {
             .get_monthly_item(monthly_item_id)
             .await
             .map_err(AppError::from)?;
-        if monthly.value.source_plan_item_id().is_none()
-            && monthly.value.source_special_project_id().is_none()
-            && monthly.value.item_origin() != pfcm_domain::MonthlyItemOrigin::Manual
-        {
+        if !monthly.value.has_entry_source() {
             return Err(AppError::business(
                 "DELETED_PLAN_CANNOT_ACCEPT_ENTRY",
                 "error.deleted_plan_cannot_accept_entry",
@@ -775,50 +765,51 @@ impl FinanceService {
 
     pub async fn budget_projection(&self) -> Result<BudgetProjectionDto, AppError> {
         let _operation = self.operation_gate.read().await;
-        let settings = self.require_settings().await?;
         let target_month = self
             .current_month()?
             .next_month()
             .map_err(|e| AppError::from_domain(e, None))?;
-        let plans = self
-            .current_store()
+        self.budget_for_month(target_month)
             .await
-            .list_plan_items()
+            .map_err(|error| error.with_param("targetMonth", target_month.to_string()))
+    }
+
+    async fn budget_for_month(
+        &self,
+        target_month: YearMonth,
+    ) -> Result<BudgetProjectionDto, AppError> {
+        let settings = self.require_settings().await?;
+        let store = self.current_store().await;
+        let mut read = store
+            .pool()
+            .begin()
             .await
-            .map_err(AppError::from)?;
-        let mut connection = self
-            .current_store()
+            .map_err(crate::infrastructure::StoreError::from)?;
+        let plans = Store::list_plan_items_on(&mut read).await?;
+        let rates =
+            Store::plan_exchange_rates_on(&mut read, settings.value.base_currency()).await?;
+        read.commit()
             .await
-            .acquire()
-            .await
-            .map_err(AppError::from)?;
-        let mut parsed = Vec::with_capacity(plans.len());
-        for stored in plans {
-            let plan = stored.value;
-            let rate = Store::get_exchange_rate_on(
-                &mut connection,
-                plan.currency(),
-                settings.value.base_currency(),
-            )
-            .await
-            .map_err(AppError::from)?
-            .ok_or_else(|| missing_rate_error(plan.currency()))?;
-            parsed.push((plan, rate));
-        }
-        let inputs = parsed
+            .map_err(crate::infrastructure::StoreError::from)?;
+        let inputs = plans
             .iter()
-            .map(|(plan_item, exchange_rate)| ProjectionInput {
-                plan_item,
-                exchange_rate,
+            .map(|stored| {
+                let plan_item = &stored.value;
+                let exchange_rate = rates
+                    .get(plan_item.currency())
+                    .ok_or_else(|| missing_rate_error(plan_item.currency()))?;
+                Ok(ProjectionInput {
+                    plan_item,
+                    exchange_rate,
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, AppError>>()?;
         let result = calculate_budget_projection(
             target_month,
             settings.value.base_currency().clone(),
             &inputs,
         )
         .map_err(|error| AppError::from_domain(error, None))?;
-        drop(connection);
         let recurring_expenses = result.projected_expenses();
         let special_allocations = self.special_month_projection_unlocked(target_month).await?;
         let special_expenses = special_allocations
@@ -835,8 +826,7 @@ impl FinanceService {
             return Err(AppError::business(
                 "LOAN_PLAN_REVIEW_REQUIRED",
                 "error.loan_plan_review_required",
-            )
-            .with_param("targetMonth", target_month.to_string()));
+            ));
         }
         let loan_expense: Amount = loans
             .planned_borrow_charges
@@ -849,17 +839,11 @@ impl FinanceService {
         let result = result
             .with_loan_charges(loan_income, loan_expense)
             .map_err(|e| AppError::from_domain(e, None))?;
-        let projected_cash_net = pfcm_domain::SignedAmount::from_decimal(
-            result.projected_savings().as_decimal()
-                - Amount::from_str(&loans.planned_borrow_principal)
-                    .map_err(|e| AppError::from_domain(e, None))?
-                    .as_decimal()
-                + Amount::from_str(&loans.planned_lent_principal)
-                    .map_err(|e| AppError::from_domain(e, None))?
-                    .as_decimal(),
-        )
-        .map_err(|e| AppError::from_domain(e, None))?
-        .decimal_string();
+        let projected_cash_net = projected_cash_net(
+            result.projected_savings(),
+            &loans.planned_borrow_principal,
+            &loans.planned_lent_principal,
+        )?;
         Ok(BudgetProjectionDto {
             target_month: target_month.to_string(),
             base_currency: result.base_currency().to_string(),
@@ -916,106 +900,27 @@ impl FinanceService {
         let _operation = self.operation_gate.read().await;
         let month = parse_month(&input.month, "month")?;
         let current = self.current_month()?;
-        let settings = self.require_settings().await?;
-        let overrides = parse_rate_overrides(input.rate_overrides, settings.value.base_currency())?;
-        let existing = self
-            .current_store()
-            .await
-            .list_monthly_items(month)
-            .await
-            .map_err(AppError::from)?;
-        let existing_ids = existing
-            .iter()
-            .filter_map(|item| item.value.source_plan_item_id())
-            .collect::<HashSet<_>>();
-        let actual_only_ids = existing
-            .iter()
-            .filter(|item| item.value.item_source() == pfcm_domain::MonthlyItemSource::ActualOnly)
-            .filter_map(|item| item.value.source_plan_item_id())
-            .collect::<HashSet<_>>();
-        let special_existing_count = existing
-            .iter()
-            .filter(|item| item.value.source_special_project_id().is_some())
-            .count();
-        let plans = self
-            .current_store()
-            .await
-            .list_plan_items()
-            .await
-            .map_err(AppError::from)?;
-        let mut missing_currencies = BTreeSet::new();
-        let mut candidate_count = 0_u64;
-        let mut excluded_count = 0_u64;
-        let mut items = Vec::with_capacity(plans.len());
-
-        for stored in plans {
-            let plan = stored.value;
-            let (status, planned_amount) =
-                if existing_ids.contains(&plan.id()) && !actual_only_ids.contains(&plan.id()) {
-                    ("EXISTING", None)
-                } else if !is_recognized_in(&plan, month) {
-                    excluded_count += 1;
-                    ("EXCLUDED", None)
-                } else {
-                    match self
-                        .rate_for(plan.currency(), settings.value.base_currency(), &overrides)
-                        .await?
-                    {
-                        Some(rate) => {
-                            let snapshot = create_monthly_snapshot(
-                                Uuid::new_v4(),
-                                &plan,
-                                month,
-                                &rate,
-                                settings.value.base_currency(),
-                            )
-                            .map_err(|error| AppError::from_domain(error, None))?
-                            .expect("recognized plan produces a snapshot");
-                            candidate_count += 1;
-                            ("READY", Some(snapshot.planned_amount().decimal_string()))
-                        }
-                        None => {
-                            missing_currencies.insert(plan.currency().to_string());
-                            ("MISSING_RATE", None)
-                        }
-                    }
-                };
-            items.push(MonthPreviewItemDto {
-                source_plan_item_id: plan.id().to_string(),
-                name: plan.name().to_owned(),
-                category: plan.category().code().to_owned(),
-                recognition_mode: plan.recognition_mode().code().to_owned(),
-                status: status.to_owned(),
-                planned_amount,
-                currency: settings.value.base_currency().to_string(),
-            });
-        }
-
         let store = self.current_store().await;
-        let special_candidate_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM special_allocations a \
-             LEFT JOIN monthly_items m ON m.source_special_project_id = a.project_id \
-               AND m.month = a.month AND m.category = a.category \
-             WHERE a.month = ? AND (m.id IS NULL OR m.item_source = 'ACTUAL_ONLY')",
+        let mut read = store
+            .pool()
+            .begin()
+            .await
+            .map_err(crate::infrastructure::StoreError::from)?;
+        let settings = Store::get_settings_on(&mut read)
+            .await?
+            .ok_or_else(|| AppError::business("SETUP_REQUIRED", "error.setup_required"))?;
+        let prepared = PreparedMonth::read_on(
+            &mut read,
+            month,
+            settings.value.base_currency(),
+            input.rate_overrides,
         )
-        .bind(month.database_anchor())
-        .fetch_one(store.pool())
-        .await
-        .map_err(|error| AppError::from(crate::infrastructure::StoreError::from(error)))?;
-        candidate_count += u64::try_from(special_candidate_count).unwrap_or_default();
-
-        Ok(MonthPreviewDto {
-            month: month.to_string(),
-            direction: month_direction(month, current).to_owned(),
-            requires_confirmation: month != current,
-            existing_count: u64::try_from(existing_ids.len() + special_existing_count)
-                .unwrap_or(u64::MAX),
-            candidate_count,
-            excluded_count,
-            missing_currencies: missing_currencies.into_iter().collect(),
-            warnings: initialization_warnings_at(month, current),
-            items,
-        })
+        .await?;
+        let preview = prepared.preview_on(&mut read, current).await?;
+        read.commit()
+            .await
+            .map_err(crate::infrastructure::StoreError::from)?;
+        Ok(preview)
     }
 
     pub async fn initialize_month(
@@ -1032,7 +937,7 @@ impl FinanceService {
             )
             .with_param("month", month.to_string()));
         }
-        let mut initialization = self
+        let initialization = self
             .ensure_month_initialized_at_unlocked(
                 month,
                 current,
@@ -1041,7 +946,6 @@ impl FinanceService {
             )
             .await?
             .ok_or_else(|| AppError::business("SETUP_REQUIRED", "error.setup_required"))?;
-        initialization.created_count += self.initialize_special_month_unlocked(month).await?;
         if month == current {
             let mut status = self.startup_status.write().await;
             status.current_month = month.to_string();
@@ -1081,26 +985,6 @@ impl FinanceService {
         Ok(())
     }
 
-    async fn rate_for(
-        &self,
-        source: &CurrencyCode,
-        base: &CurrencyCode,
-        overrides: &HashMap<CurrencyCode, ExchangeRate>,
-    ) -> Result<Option<ExchangeRate>, AppError> {
-        if let Some(rate) = overrides.get(source) {
-            return Ok(Some(rate.clone()));
-        }
-        let mut connection = self
-            .current_store()
-            .await
-            .acquire()
-            .await
-            .map_err(AppError::from)?;
-        Store::get_exchange_rate_on(&mut connection, source, base)
-            .await
-            .map_err(AppError::from)
-    }
-
     async fn ensure_month_initialized_at_unlocked(
         &self,
         month: YearMonth,
@@ -1129,77 +1013,14 @@ impl FinanceService {
             else {
                 return Ok(None);
             };
-            let overrides = parse_rate_overrides(rate_overrides, settings.value.base_currency())?;
-            let plans = Store::list_plan_items_on(&mut connection)
-                .await
-                .map_err(AppError::from)?;
-            let existing = Store::existing_source_ids_on(&mut connection, month)
-                .await
-                .map_err(AppError::from)?
-                .into_iter()
-                .collect::<HashSet<_>>();
-            let actual_only = Store::actual_only_source_ids_on(&mut connection, month)
-                .await
-                .map_err(AppError::from)?
-                .into_iter()
-                .collect::<HashSet<_>>();
-            let mut snapshots = Vec::new();
-            let mut skipped_existing_count = 0_u64;
-            let mut excluded_count = 0_u64;
-
-            for stored in plans {
-                let plan = stored.value;
-                if existing.contains(&plan.id()) && !actual_only.contains(&plan.id()) {
-                    skipped_existing_count += 1;
-                    continue;
-                }
-                if !is_recognized_in(&plan, month) {
-                    excluded_count += 1;
-                    continue;
-                }
-                let rate = if let Some(rate) = overrides.get(plan.currency()) {
-                    Some(rate.clone())
-                } else {
-                    Store::get_exchange_rate_on(
-                        &mut connection,
-                        plan.currency(),
-                        settings.value.base_currency(),
-                    )
-                    .await
-                    .map_err(AppError::from)?
-                }
-                .ok_or_else(|| missing_rate_error(plan.currency()))?;
-                let snapshot = create_monthly_snapshot(
-                    Uuid::new_v4(),
-                    &plan,
-                    month,
-                    &rate,
-                    settings.value.base_currency(),
-                )
-                .map_err(|error| AppError::from_domain(error, None))?
-                .expect("recognized plan produces a snapshot");
-                snapshots.push(snapshot);
-            }
-
-            let timestamp = timestamp();
-            let mut created_count = 0_u64;
-            for snapshot in &snapshots {
-                if Store::insert_monthly_item_on(&mut connection, snapshot, &timestamp)
-                    .await
-                    .map_err(AppError::from)?
-                {
-                    created_count += 1;
-                } else {
-                    skipped_existing_count += 1;
-                }
-            }
-            Ok(Some(InitializeMonthDto {
-                month: month.to_string(),
-                created_count,
-                skipped_existing_count,
-                excluded_count,
-                warnings: initialization_warnings_at(month, current),
-            }))
+            let prepared = PreparedMonth::read_on(
+                &mut connection,
+                month,
+                settings.value.base_currency(),
+                rate_overrides,
+            )
+            .await?;
+            Ok(Some(prepared.apply_on(&mut connection, current).await?))
         }
         .await;
 
@@ -1216,6 +1037,29 @@ impl FinanceService {
             }
         }
     }
+}
+
+/// Principal totals may span many contracts. They are derived amounts,
+/// not individual entries constrained to a signed SQLite integer.
+pub(super) fn projected_cash_net(
+    savings: pfcm_domain::SignedAmount,
+    principal_due: &str,
+    principal_receivable: &str,
+) -> Result<String, AppError> {
+    let principal = |value: &str| {
+        Decimal::from_str_exact(value)
+            .map_err(|_| AppError::from_domain(pfcm_domain::DomainError::InvalidAmount, None))
+    };
+    let due = principal(principal_due)?;
+    let receivable = principal(principal_receivable)?;
+    let cash = savings
+        .as_decimal()
+        .checked_sub(due)
+        .and_then(|value| value.checked_add(receivable))
+        .ok_or_else(|| AppError::from_domain(pfcm_domain::DomainError::ArithmeticOverflow, None))?;
+    pfcm_domain::SignedAmount::from_decimal(cash)
+        .map(pfcm_domain::SignedAmount::decimal_string)
+        .map_err(|error| AppError::from_domain(error, None))
 }
 
 fn parse_settings(input: SettingsInputDto) -> Result<Settings, AppError> {
@@ -1344,21 +1188,6 @@ pub(crate) fn parse_actual_entry(
     ))
 }
 
-fn parse_rate_overrides(
-    inputs: Vec<RateOverrideDto>,
-    base: &CurrencyCode,
-) -> Result<HashMap<CurrencyCode, ExchangeRate>, AppError> {
-    let mut overrides = HashMap::new();
-    for input in inputs {
-        let currency = CurrencyCode::new(&input.currency)
-            .map_err(|error| AppError::from_domain(error, Some("currency")))?;
-        let rate = ExchangeRate::from_str(currency.clone(), base.clone(), &input.rate)
-            .map_err(|error| AppError::from_domain(error, Some("rate")))?;
-        overrides.insert(currency, rate);
-    }
-    Ok(overrides)
-}
-
 pub(crate) fn parse_month(value: &str, field: &str) -> Result<YearMonth, AppError> {
     YearMonth::from_str(value).map_err(|error| AppError::from_domain(error, Some(field)))
 }
@@ -1375,26 +1204,6 @@ pub(crate) fn parse_uuid(value: &str, field: &str) -> Result<Uuid, AppError> {
 #[cfg(test)]
 pub(crate) fn current_natural_date() -> Result<CalendarDate, AppError> {
     SystemClock.today()
-}
-
-fn month_direction(month: YearMonth, current: YearMonth) -> &'static str {
-    if month < current {
-        "HISTORICAL"
-    } else if month > current {
-        "FUTURE"
-    } else {
-        "CURRENT"
-    }
-}
-
-fn initialization_warnings_at(month: YearMonth, current: YearMonth) -> Vec<String> {
-    if month < current {
-        vec!["BACKFILL_RATE_MAY_NOT_REPRESENT_HISTORY".to_owned()]
-    } else if month > current {
-        vec!["FUTURE_SNAPSHOT_WILL_BE_FROZEN".to_owned()]
-    } else {
-        Vec::new()
-    }
 }
 
 pub(crate) fn timestamp() -> String {
@@ -1459,15 +1268,14 @@ pub(crate) fn monthly_item_dto(stored: StoredMonthlyItem) -> MonthlyItemDto {
     let value = stored.value;
     let actual = value.actual_amount();
     let has_plan_baseline = value.has_plan_baseline();
-    let variance_amount = actual.filter(|_| has_plan_baseline).map(|actual| {
-        format_decimal(
+    let variance_amount = actual
+        .filter(|_| has_plan_baseline)
+        .and_then(|actual| {
             actual
                 .as_decimal()
                 .checked_sub(value.planned_amount().as_decimal())
-                .expect("two valid i64-scaled amounts have a representable decimal difference"),
-            2,
-        )
-    });
+        })
+        .map(|variance| format_decimal(variance, 2));
     let completion_rate_percent = actual.filter(|_| has_plan_baseline).and_then(|actual| {
         let planned = value.planned_amount().as_decimal();
         if planned.is_zero() {
@@ -1502,7 +1310,9 @@ pub(crate) fn monthly_item_dto(stored: StoredMonthlyItem) -> MonthlyItemDto {
     };
     MonthlyItemDto {
         id: value.id().to_string(),
-        source_loan_id: None,
+        source_loan_id: stored.source_loan_id.map(|id| id.to_string()),
+        has_plan_baseline,
+        can_add_entry: stored.source_loan_id.is_none() && value.has_entry_source(),
         source_plan_item_id: value.source_plan_item_id().map(|id| id.to_string()),
         source_special_project_id: value.source_special_project_id().map(|id| id.to_string()),
         source_special_allocation_id: value

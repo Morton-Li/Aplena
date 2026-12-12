@@ -185,6 +185,40 @@ async fn resolve(
 }
 
 #[tokio::test]
+async fn batched_policies_retain_order_and_latest_version_for_disabled_and_unconfigured_rules() {
+    let service = service().await;
+    let make_rule = |name| {
+        plan(
+            name,
+            "80",
+            "CNY",
+            1,
+            RecognitionMode::Amortized,
+            "2026-10-01",
+            None,
+        )
+    };
+    let first = make_rule("A");
+    let second = make_rule("B");
+    let third = make_rule("C");
+    for rule in [&third, &second, &first] {
+        insert_plan(&service, rule).await;
+    }
+    save_policy(&service, &first, true, None, "2026-10-12").await;
+    let active = save_policy(&service, &first, true, Some("2026-12-05"), "2026-11-12").await;
+    save_policy(&service, &third, true, None, "2026-10-12").await;
+    let disabled = save_policy(&service, &third, false, None, "2026-11-12").await;
+    let policies = service.list_automatic_entry_policies().await.unwrap();
+    assert_eq!(policies.len(), 3);
+    assert_eq!(policies[0], active);
+    assert_eq!(policies[1].plan_item_id, second.id().to_string());
+    assert!(!policies[1].enabled);
+    assert_eq!(policies[1].effective_month, None);
+    assert_eq!(policies[2], disabled);
+    assert_eq!(policies[2].amount.as_deref(), Some("80.00"));
+}
+
+#[tokio::test]
 async fn default_off_enable_next_month_and_repeat_check_are_safe() {
     let service = service().await;
     let rule = plan(

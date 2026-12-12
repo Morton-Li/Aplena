@@ -85,6 +85,8 @@ pub struct MonthlyItemDto {
     pub recognition_mode: String,
     pub item_source: String,
     pub item_origin: String,
+    pub has_plan_baseline: bool,
+    pub can_add_entry: bool,
     pub scheduled_date: Option<String>,
     pub planned_amount: String,
     pub actual_amount: Option<String>,
@@ -260,6 +262,7 @@ pub struct CategoryBreakdownDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProjectBreakdownDto {
+    pub has_plan_baseline: bool,
     pub monthly_item_id: String,
     pub name: String,
     pub category: String,

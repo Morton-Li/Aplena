@@ -1,4 +1,4 @@
-use pfcm_domain::{Amount, CalendarDate, YearMonth};
+use pfcm_domain::{Amount, YearMonth};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -188,25 +188,19 @@ impl FinanceService {
     }
 
     pub async fn save_loan_schedule(&self, input: LoanScheduleInput) -> Result<(), AppError> {
-        let today = self.today()?;
-        self.save_loan_schedule_at(input, today).await
-    }
-
-    pub(crate) async fn save_loan_schedule_at(
-        &self,
-        input: LoanScheduleInput,
-        today: CalendarDate,
-    ) -> Result<(), AppError> {
         let _operation = self.operation_gate.write().await;
         let store = self.current_store().await;
-        let mut tx = store.pool().begin().await.map_err(db)?;
+        let mut tx = store
+            .pool()
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(db)?;
+        let today = self.today()?;
         let PreparedLoanSchedule {
             preview,
             corrected_past_ids,
         } = schedule_on(&mut tx, &input, today).await?;
-        if input.correct_past_installments
-            && preview.correction_revision != input.expected_correction_revision
-        {
+        if input.expected_preview_revision.as_deref() != Some(preview.preview_revision.as_str()) {
             return Err(invalid("LOAN_STALE_RECORD"));
         }
         let now = timestamp();
@@ -223,6 +217,13 @@ impl FinanceService {
         sqlx::query("INSERT INTO loan_schedule_versions (id,loan_id,frequency,interval_count,method,period_rate_percent,note,created_at) VALUES (?,?,?,?,?,?,?,?)")
             .bind(&version).bind(&input.loan_id).bind(frequency_code(input.frequency)).bind(i64::from(input.interval_count))
             .bind(&input.method).bind(&input.period_rate_percent).bind(normalized(input.note)).bind(&now).execute(&mut *tx).await.map_err(db)?;
+        // Even an empty replacement after early payoff must consume its preview.
+        sqlx::query("UPDATE loans SET updated_at=? WHERE id=?")
+            .bind(&now)
+            .bind(&input.loan_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
         for (index, row) in preview.rows.into_iter().enumerate() {
             sqlx::query("INSERT INTO loan_installments (id,loan_id,version_id,position,due_on,principal_scaled,interest_scaled,fees_scaled) VALUES (?,?,?,?,?,?,?,?)")
                 .bind(Uuid::new_v4().to_string()).bind(&input.loan_id).bind(&version).bind(index as i64 + 1).bind(row.due_on.to_string())
@@ -265,6 +266,11 @@ impl FinanceService {
     }
 
     pub async fn save_loan_payment(&self, input: LoanPaymentInput) -> Result<(), AppError> {
+        // Automatic allocation is a preview operation. Saving always applies the
+        // exact rows the user reviewed, including an explicit unassigned row.
+        if input.allocations.is_empty() {
+            return Err(invalid("LOAN_ALLOCATION_MISMATCH"));
+        }
         let today = self.today()?;
         let _operation = self.operation_gate.write().await;
         let store = self.current_store().await;

@@ -14,6 +14,7 @@ use crate::infrastructure::{
 
 use super::{
     error::AppError,
+    monthly_snapshots::merge_snapshot_on,
     service::{FinanceService, timestamp},
 };
 
@@ -98,17 +99,36 @@ impl FinanceService {
     pub async fn list_automatic_entry_policies(&self) -> Result<Vec<AutomaticPolicyDto>, AppError> {
         let _operation = self.operation_gate.read().await;
         let store = self.current_store().await;
-        let mut connection = store.acquire().await.map_err(AppError::from)?;
-        let rule_ids: Vec<String> =
-            sqlx::query_scalar("SELECT id FROM plan_items ORDER BY category, name, id")
-                .fetch_all(&mut *connection)
-                .await
-                .map_err(database_error)?;
-        let mut result = Vec::with_capacity(rule_ids.len());
-        for rule_id in rule_ids {
-            result.push(policy_dto_on(&mut connection, parse_id(&rule_id, "planItemId")?).await?);
-        }
-        Ok(result)
+        // Keep rules without a policy, and preserve the latest (even future)
+        // version of disabled rules. The unique rule/month index serves the lookup.
+        let rows = sqlx::query(
+            "SELECT p.id AS plan_id, COALESCE(a.enabled, 0) AS enabled, v.*
+             FROM plan_items p
+             LEFT JOIN automatic_entry_policies a ON a.plan_item_id = p.id
+             LEFT JOIN automatic_policy_versions v ON v.id = (
+                 SELECT id FROM automatic_policy_versions
+                 WHERE rule_key = p.id ORDER BY effective_month DESC LIMIT 1
+             )
+             ORDER BY p.category, p.name, p.id",
+        )
+        .fetch_all(store.pool())
+        .await
+        .map_err(database_error)?;
+        rows.iter()
+            .map(|row| {
+                let id = parse_id(
+                    row.try_get("plan_id").map_err(database_error)?,
+                    "planItemId",
+                )?;
+                let enabled = row.try_get("enabled").map_err(database_error)?;
+                let version = row
+                    .try_get::<Option<&str>, _>("id")
+                    .map_err(database_error)?
+                    .map(|_| version_from_row(row))
+                    .transpose()?;
+                Ok(policy_dto(id, enabled, version))
+            })
+            .collect()
     }
 
     pub async fn save_automatic_entry_policy(
@@ -253,9 +273,14 @@ impl FinanceService {
     ) -> Result<AutomaticCheckDto, AppError> {
         let store = self.current_store().await;
         let rule_ids: Vec<String> = sqlx::query_scalar(
-            "SELECT plan_item_id FROM automatic_entry_policies \
-             WHERE enabled = 1 AND enabled_from_month <= ? ORDER BY plan_item_id",
+            "SELECT p.plan_item_id FROM automatic_entry_policies p
+             WHERE p.enabled = 1 AND p.enabled_from_month <= ?
+             AND NOT EXISTS (
+                 SELECT 1 FROM automatic_occurrences o
+                 WHERE o.rule_key = p.plan_item_id AND o.month = ? AND o.state != 'FAILED'
+             ) ORDER BY p.plan_item_id",
         )
+        .bind(today.year_month().database_anchor())
         .bind(today.year_month().database_anchor())
         .fetch_all(store.pool())
         .await
@@ -793,7 +818,11 @@ async fn policy_dto_on(
         .await?
         .is_some_and(|(enabled, _)| enabled);
     let version = latest_version_on(connection, id, None).await?;
-    Ok(AutomaticPolicyDto {
+    Ok(policy_dto(id, enabled, version))
+}
+
+fn policy_dto(id: Uuid, enabled: bool, version: Option<PolicyVersion>) -> AutomaticPolicyDto {
+    AutomaticPolicyDto {
         plan_item_id: id.to_string(),
         enabled,
         effective_month: version
@@ -809,7 +838,7 @@ async fn policy_dto_on(
         currency: version
             .as_ref()
             .map(|version| version.plan.currency().to_string()),
-    })
+    }
 }
 
 async fn base_currency_on(connection: &mut SqliteConnection) -> Result<CurrencyCode, AppError> {
@@ -862,15 +891,8 @@ async fn ensure_container_on(
         return Ok(id);
     }
     let container = MonthlyItem::actual_only(Uuid::new_v4(), plan, month, base);
-    Store::insert_monthly_item_on(connection, &container, &timestamp())
-        .await
-        .map_err(AppError::from)?;
-    // Insert/promotion always retains the canonical id. Never assume a candidate
-    // UUID was inserted when a source/month uniqueness constraint was reached.
-    container_on(connection, plan.id(), month)
-        .await?
-        .map(|(id, _)| id)
-        .ok_or_else(|| AppError::business("NOT_FOUND", "error.not_found"))
+    merge_snapshot_on(connection, None, &container, &timestamp()).await?;
+    Ok(container.id())
 }
 
 async fn exchange_snapshot_on(

@@ -134,17 +134,21 @@ fn allocate_payment(
     parts: [i64; 3],
 ) -> Result<Vec<LoanAllocation>, AppError> {
     let mut allocations = input.allocations.clone();
+    let by_id = detail
+        .installments
+        .iter()
+        .map(|row| (row.id.as_str(), row))
+        .collect::<std::collections::HashMap<_, _>>();
     if allocations.is_empty() {
         let mut remaining = parts;
         // Later plans have already deducted these historical amounts from their
         // principal basis. Reassigning them to the new plan would count them twice.
         for original in original_allocations {
-            if original.installment_id.as_ref().is_some_and(|id| {
-                detail
-                    .installments
-                    .iter()
-                    .any(|row| &row.id == id && !row.superseded)
-            }) {
+            if original
+                .installment_id
+                .as_ref()
+                .is_some_and(|id| by_id.get(id.as_str()).is_some_and(|row| !row.superseded))
+            {
                 continue;
             }
             let prior = components(&original.principal, &original.interest, &original.fees)?;
@@ -163,6 +167,9 @@ fn allocate_payment(
             }
         }
         for row in detail.installments.iter().filter(|v| !v.superseded) {
+            if remaining == [0; 3] {
+                break;
+            }
             let available = components(
                 &row.remaining_principal,
                 &row.remaining_interest,
@@ -219,10 +226,9 @@ fn allocate_payment(
             return Err(invalid("LOAN_ALLOCATION_MISMATCH"));
         }
         if let Some(id) = &allocation.installment_id {
-            let row = detail
-                .installments
-                .iter()
-                .find(|v| &v.id == id && (!v.superseded || input.expected_updated_at.is_some()))
+            let row = by_id
+                .get(id.as_str())
+                .filter(|v| !v.superseded || input.expected_updated_at.is_some())
                 .ok_or_else(|| invalid("LOAN_ALLOCATION_MISMATCH"))?;
             let available = components(
                 &row.remaining_principal,

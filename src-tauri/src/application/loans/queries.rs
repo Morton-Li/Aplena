@@ -458,6 +458,7 @@ async fn installments_on(
 /// Only the facts needed by scheduling/allocation policies, without presentation
 /// status, payment history, schedule-version DTOs, or interest estimation.
 pub(super) struct LoanPolicyContext {
+    pub(super) updated_at: String,
     pub(super) archived: bool,
     pub(super) started_on: CalendarDate,
     pub(super) remaining_principal: Amount,
@@ -470,11 +471,12 @@ pub(super) async fn context_on(
     id: &str,
     today: CalendarDate,
 ) -> Result<LoanPolicyContext, AppError> {
-    let header = sqlx::query("SELECT archived,started_on,principal_scaled FROM loans WHERE id=?")
-        .bind(id)
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(db)?;
+    let header =
+        sqlx::query("SELECT archived,started_on,principal_scaled,updated_at FROM loans WHERE id=?")
+            .bind(id)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(db)?;
     let advances: Vec<i64> =
         sqlx::query_scalar("SELECT principal_scaled FROM loan_advances WHERE loan_id=?")
             .bind(id)
@@ -497,6 +499,7 @@ pub(super) async fn context_on(
             .map_err(db)?;
     let (installments, _) = installments_on(connection, id, today).await?;
     Ok(LoanPolicyContext {
+        updated_at: header.get("updated_at"),
         archived: header.get::<i64, _>("archived") != 0,
         started_on: date(header.get("started_on"))?,
         remaining_principal: Amount::from_scaled_i64(total - repaid)
