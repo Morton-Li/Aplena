@@ -1,9 +1,14 @@
 use pfcm_domain::{SignedAmount, YearMonth};
-use rust_decimal::Decimal;
 use sqlx::{Row, SqliteConnection};
 
 use super::super::error::AppError;
-use super::{support::*, types::LoanMonthSummary};
+use super::{support::db, types::LoanMonthSummary};
+
+fn monthly_money(cents: i128) -> Result<String, AppError> {
+    SignedAmount::from_scaled_i128(cents)
+        .map(|amount| amount.decimal_string())
+        .map_err(|e| AppError::from_domain(e, None))
+}
 
 pub(super) async fn month_summary_on(
     connection: &mut SqliteConnection,
@@ -13,41 +18,68 @@ pub(super) async fn month_summary_on(
         .fetch_one(&mut *connection)
         .await
         .map_err(db)?;
-    let loans: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM loans")
+    let has_loans: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM loans)")
         .fetch_one(&mut *connection)
         .await
         .map_err(db)?;
     let plan_review_required_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM loans l WHERE EXISTS (SELECT 1 FROM loan_schedule_versions v WHERE v.loan_id=l.id) AND
-         (SELECT SUM(m.delta_scaled) FROM loan_principal_movements m WHERE m.loan_id=l.id)
-         != (SELECT COALESCE(SUM(i.principal_scaled),0) FROM loan_installments i WHERE i.loan_id=l.id AND i.superseded=0)
-            - (SELECT COALESCE(SUM(a.principal_scaled),0) FROM loan_payment_allocations a JOIN loan_installments i ON i.id=a.installment_id WHERE i.loan_id=l.id AND i.superseded=0)"
+        "SELECT COUNT(*) FROM (SELECT DISTINCT loan_id FROM loan_schedule_versions) v
+         WHERE (SELECT SUM(m.delta_scaled) FROM loan_principal_movements m WHERE m.loan_id=v.loan_id)
+         != (SELECT COALESCE(SUM(i.principal_scaled),0) FROM loan_installments i WHERE i.loan_id=v.loan_id AND i.superseded=0)
+            - (SELECT COALESCE(SUM(a.principal_scaled),0) FROM loan_payment_allocations a
+               JOIN loan_installments i ON i.id=a.installment_id WHERE i.loan_id=v.loan_id AND i.superseded=0)"
     ).fetch_one(&mut *connection).await.map_err(db)?;
-    let mut principal_in = 0;
-    let mut principal_out = 0;
-    let mut cash_count = 0_i64;
+    // Dates are stored as calendar days. Inclusive bounds also handle 9999-12.
+    let start = month.database_anchor();
+    let end = month.date_clamped_to_day(month.last_day()).to_string();
+    // A month can combine several contracts whose individual amounts each fit i64.
+    let mut principal_in = 0_i128;
+    let mut principal_out = 0_i128;
+    // Filtering the UNION view after joining materializes all movements. Keep
+    // its three branches here with date filters pushed down. SQLite CROSS JOIN
+    // keeps loans first so (loan_id, date) indexes support each lookup.
     let rows = sqlx::query(
-        "SELECT l.direction,m.delta_scaled FROM loan_principal_movements m
-         JOIN loans l ON l.id=m.loan_id WHERE m.is_cash=1 AND substr(m.occurred_on,1,7)=?",
+        "SELECT direction, principal_scaled AS delta_scaled FROM loans
+         WHERE opening_only=0 AND started_on BETWEEN ?1 AND ?2
+         UNION ALL
+         SELECT l.direction, a.principal_scaled FROM loans l CROSS JOIN loan_advances a
+         WHERE a.loan_id=l.id AND a.occurred_on BETWEEN ?1 AND ?2
+         UNION ALL
+         SELECT l.direction, -p.principal_scaled FROM loans l CROSS JOIN loan_payments p
+         WHERE p.loan_id=l.id AND p.occurred_on BETWEEN ?1 AND ?2",
     )
-    .bind(month.to_string())
+    .bind(&start)
+    .bind(&end)
     .fetch_all(&mut *connection)
     .await
     .map_err(db)?;
+    let has_principal_cash = !rows.is_empty();
     for row in rows {
-        let delta: i64 = row.get("delta_scaled");
+        let delta = i128::from(row.get::<i64, _>("delta_scaled"));
         let borrowed = row.get::<String, _>("direction") == "BORROWED";
         if (borrowed && delta > 0) || (!borrowed && delta < 0) {
-            principal_in = sum([principal_in, delta.abs()].into_iter())?;
+            principal_in += delta.abs();
         } else {
-            principal_out = sum([principal_out, delta.abs()].into_iter())?;
+            principal_out += delta.abs();
         }
-        cash_count += 1;
     }
-    let mut borrowed = [0_i64; 3];
-    let mut lent = [0_i64; 3];
-    let rows = sqlx::query("SELECT l.direction,i.principal_scaled-COALESCE(SUM(a.principal_scaled),0) AS principal,i.interest_scaled-COALESCE(SUM(a.interest_scaled),0) AS interest,i.fees_scaled-COALESCE(SUM(a.fees_scaled),0) AS fees FROM loan_installments i JOIN loans l ON l.id=i.loan_id LEFT JOIN loan_payment_allocations a ON a.installment_id=i.id WHERE i.superseded=0 AND substr(i.due_on,1,7)=? GROUP BY i.id")
-        .bind(month.to_string()).fetch_all(&mut *connection).await.map_err(db)?;
+    let mut borrowed = [0_i128; 3];
+    let mut lent = [0_i128; 3];
+    let rows = sqlx::query(
+        "SELECT l.direction,
+                i.principal_scaled-COALESCE(SUM(a.principal_scaled),0) AS principal,
+                i.interest_scaled-COALESCE(SUM(a.interest_scaled),0) AS interest,
+                i.fees_scaled-COALESCE(SUM(a.fees_scaled),0) AS fees
+         FROM loans l CROSS JOIN loan_installments i
+         LEFT JOIN loan_payment_allocations a ON a.installment_id=i.id
+         WHERE i.loan_id=l.id AND i.superseded=0 AND i.due_on BETWEEN ? AND ?
+         GROUP BY i.id",
+    )
+    .bind(&start)
+    .bind(&end)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(db)?;
     for row in rows {
         let totals = if row.get::<String, _>("direction") == "BORROWED" {
             &mut borrowed
@@ -55,35 +87,39 @@ pub(super) async fn month_summary_on(
             &mut lent
         };
         for (index, field) in ["principal", "interest", "fees"].iter().enumerate() {
-            totals[index] = sum([totals[index], row.get::<i64, _>(*field)].into_iter())?;
+            totals[index] += i128::from(row.get::<i64, _>(*field));
         }
     }
-    let actual = sqlx::query("SELECT COUNT(*) AS count,COALESCE(SUM(CASE WHEN m.flow_type='INCOME' THEN CASE e.effect WHEN 'INCREASE' THEN e.amount_scaled ELSE -e.amount_scaled END ELSE CASE e.effect WHEN 'INCREASE' THEN -e.amount_scaled ELSE e.amount_scaled END END),0) AS net FROM actual_entries e JOIN monthly_items m ON m.id=e.monthly_item_id WHERE substr(e.occurred_on,1,7)=?")
-        .bind(month.to_string()).fetch_one(&mut *connection).await.map_err(db)?;
-    let cash = Decimal::new(actual.get("net"), 2) + Decimal::new(principal_in, 2)
-        - Decimal::new(principal_out, 2);
-    let actual_cash_net = if actual.get::<i64, _>("count") + cash_count > 0 {
-        Some(
-            SignedAmount::from_decimal(cash)
-                .map_err(|e| AppError::from_domain(e, None))?
-                .decimal_string(),
-        )
+    let actual: Vec<i64> = sqlx::query_scalar(
+        "SELECT CASE WHEN (m.flow_type = 'INCOME') = (e.effect = 'INCREASE')
+                     THEN e.amount_scaled ELSE -e.amount_scaled END
+         FROM actual_entries e JOIN monthly_items m ON m.id = e.monthly_item_id
+         WHERE e.occurred_on BETWEEN ? AND ?",
+    )
+    .bind(&start)
+    .bind(&end)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(db)?;
+    let actual_cash_net = if !actual.is_empty() || has_principal_cash {
+        let cash = actual.into_iter().map(i128::from).sum::<i128>();
+        Some(monthly_money(cash + principal_in - principal_out)?)
     } else {
         None
     };
     Ok(LoanMonthSummary {
         month: month.to_string(),
         currency,
-        has_loans: loans > 0,
+        has_loans,
         plan_review_required_count,
-        actual_principal_in: money(principal_in)?,
-        actual_principal_out: money(principal_out)?,
+        actual_principal_in: monthly_money(principal_in)?,
+        actual_principal_out: monthly_money(principal_out)?,
         actual_cash_net,
-        planned_borrow_principal: money(borrowed[0])?,
-        planned_borrow_charges: money(sum(borrowed[1..].iter().copied())?)?,
-        planned_borrow_total: money(sum(borrowed.into_iter())?)?,
-        planned_lent_principal: money(lent[0])?,
-        planned_lent_charges: money(sum(lent[1..].iter().copied())?)?,
-        planned_lent_total: money(sum(lent.into_iter())?)?,
+        planned_borrow_principal: monthly_money(borrowed[0])?,
+        planned_borrow_charges: monthly_money(borrowed[1] + borrowed[2])?,
+        planned_borrow_total: monthly_money(borrowed.into_iter().sum())?,
+        planned_lent_principal: monthly_money(lent[0])?,
+        planned_lent_charges: monthly_money(lent[1] + lent[2])?,
+        planned_lent_total: monthly_money(lent.into_iter().sum())?,
     })
 }

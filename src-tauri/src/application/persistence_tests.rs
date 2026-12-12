@@ -858,6 +858,17 @@ async fn missing_normal_context_rate_keeps_specials_and_auto_failures_visible_th
         .execute(store.pool())
         .await
         .unwrap();
+    let projection_error = service.budget_projection().await.unwrap_err();
+    assert_eq!(projection_error.error_code, "MISSING_EXCHANGE_RATE");
+    assert_eq!(
+        projection_error.params["targetMonth"],
+        service
+            .current_month()
+            .unwrap()
+            .next_month()
+            .unwrap()
+            .to_string()
+    );
     let today = CalendarDate::from_str("2026-11-04").unwrap();
     let failed = {
         let _operation = service.operation_gate.write().await;
@@ -1713,6 +1724,165 @@ async fn initialization_is_idempotent_concurrency_safe_and_requires_noncurrent_c
 }
 
 #[tokio::test]
+async fn promotion_rechecks_rule_identity_and_preserves_actual_direction_and_cleared_note() {
+    let store = open_memory_database().await.unwrap();
+    let at = |date: &str| {
+        FinanceService::with_clock(
+            store.clone(),
+            std::sync::Arc::new(super::clock::FixedClock(date.parse().unwrap())),
+        )
+        .unwrap()
+    };
+    let november = at("2026-11-30");
+    november.initialize_on_startup().await;
+    let month = "2026-12".parse().unwrap();
+    let mut rule = plan(
+        "月付",
+        "ESSENTIAL_EXPENSE",
+        "80",
+        "CNY",
+        1,
+        "PAYMENT",
+        month,
+        None,
+    );
+    rule.note = Some("规则备注".to_owned());
+    let saved = november.create_plan_item(rule.clone()).await.unwrap();
+    rule.id = Some(saved.id.clone());
+    let policy = |first_date: &str| AutomaticPolicyInputDto {
+        plan_item_id: saved.id.clone(),
+        enabled: true,
+        first_date: Some(first_date.to_owned()),
+    };
+    november
+        .save_automatic_entry_policy(policy("2026-12-01"))
+        .await
+        .unwrap();
+
+    // The December occurrence is frozen, while moving the live rule to
+    // January leaves no matching December plan during this first check.
+    let december = at("2026-12-01");
+    rule.start_date = "2027-01-01".to_owned();
+    december.update_plan_item(rule.clone()).await.unwrap();
+    december
+        .save_automatic_entry_policy(policy("2027-01-01"))
+        .await
+        .unwrap();
+    assert_eq!(
+        december
+            .check_automatic_entries()
+            .await
+            .unwrap()
+            .created_count,
+        1
+    );
+    let before = december
+        .list_monthly_items(month.to_string())
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(before.item_source, "ACTUAL_ONLY");
+    assert!(!before.has_plan_baseline);
+    assert!(before.can_add_entry);
+    assert_eq!(before.variance_amount, None);
+    assert_eq!(before.note.as_deref(), Some("规则备注"));
+    december
+        .update_monthly_note(super::dto::MonthlyNoteInputDto {
+            id: before.id.clone(),
+            note: None,
+        })
+        .await
+        .unwrap();
+
+    rule.start_date = "2026-12-01".to_owned();
+    december.update_plan_item(rule.clone()).await.unwrap();
+    assert_eq!(
+        december
+            .preview_month(init(month))
+            .await
+            .unwrap()
+            .candidate_count,
+        1
+    );
+    december
+        .create_plan_item(plan(
+            "其他预算",
+            "ESSENTIAL_EXPENSE",
+            "15",
+            "CNY",
+            1,
+            "AMORTIZED",
+            month,
+            None,
+        ))
+        .await
+        .unwrap();
+    for category in ["FIXED_INCOME", "DISCRETIONARY_BUDGET"] {
+        rule.category = category.to_owned();
+        december.update_plan_item(rule.clone()).await.unwrap();
+        let error = december.initialize_month(init(month)).await.unwrap_err();
+        assert_eq!(error.error_code, "MONTHLY_SNAPSHOT_CONFLICT");
+        assert_eq!(error.params.get("name"), Some(&rule.name));
+        let preview = december.preview_month(init(month)).await.unwrap();
+        assert_eq!(
+            preview
+                .items
+                .iter()
+                .find(|item| item.source_plan_item_id == saved.id)
+                .unwrap()
+                .status,
+            "CONFLICT"
+        );
+        assert_eq!(preview.candidate_count, 1);
+        let report = december.month_analytics(month.to_string()).await.unwrap();
+        assert_eq!(report.planned_item_count, 0);
+        assert!(!report.projects[0].has_plan_baseline);
+        assert_eq!(report.projects[0].variance_amount, None);
+        assert!(report.important_variances.is_empty());
+        assert_eq!(report.net_balance.actual_to_date.as_deref(), Some("-80.00"));
+    }
+    rule.category = "ESSENTIAL_EXPENSE".to_owned();
+    december.update_plan_item(rule).await.unwrap();
+    assert_eq!(
+        december
+            .initialize_month(init(month))
+            .await
+            .unwrap()
+            .created_count,
+        2
+    );
+    assert_eq!(
+        december
+            .initialize_month(init(month))
+            .await
+            .unwrap()
+            .created_count,
+        0
+    );
+    let after = december
+        .list_monthly_items(month.to_string())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.id == before.id)
+        .unwrap();
+    assert_eq!(after.item_source, "PLANNED");
+    assert_eq!(after.note, None);
+    assert_eq!(after.flow_type, "EXPENSE");
+    assert_eq!(after.actual_amount, before.actual_amount);
+    assert_eq!(
+        december
+            .month_analytics(month.to_string())
+            .await
+            .unwrap()
+            .net_balance
+            .actual_to_date
+            .as_deref(),
+        Some("-80.00")
+    );
+}
+
+#[tokio::test]
 async fn actual_only_item_promotes_in_place_keeps_entries_and_deleted_plan_rejects_new_entries() {
     let service = test_service().await;
     let current = current_month();
@@ -1813,6 +1983,13 @@ async fn actual_only_item_promotes_in_place_keeps_entries_and_deleted_plan_rejec
     assert_eq!(repeated.skipped_existing_count, 1);
 
     service.delete_plan_item(created.id).await.unwrap();
+    let orphan = service
+        .list_monthly_items(next.to_string())
+        .await
+        .unwrap()
+        .remove(0);
+    assert!(orphan.has_plan_baseline);
+    assert!(!orphan.can_add_entry);
     let error = service
         .create_actual_entry(ActualEntryInputDto {
             id: None,
@@ -1850,6 +2027,8 @@ async fn manual_monthly_item_accepts_actual_entries_without_a_plan() {
 
     assert_eq!(item.source_plan_item_id, None);
     assert_eq!(item.item_name, "本月房租");
+    assert!(!item.has_plan_baseline);
+    assert!(item.can_add_entry);
     assert_eq!(item.item_source, "ACTUAL_ONLY");
     assert_eq!(item.item_origin, "MANUAL");
     assert_eq!(item.variance_effect, "UNKNOWN");
@@ -2527,6 +2706,136 @@ async fn actual_entries_aggregate_without_status_and_base_currency_lock_remains_
             .unwrap()
             .iter()
             .any(|rate| rate.currency == "USD")
+    );
+}
+
+#[tokio::test]
+async fn batched_rates_are_fresh_across_projection_preview_and_commit() {
+    let service = FinanceService::with_clock(
+        open_memory_database().await.unwrap(),
+        std::sync::Arc::new(super::clock::FixedClock("2026-12-12".parse().unwrap())),
+    )
+    .unwrap();
+    service.ensure_default_settings().await.unwrap();
+    let target = "2027-01".parse().unwrap();
+    let usd = |rate: &str| ExchangeRateUpsertDto {
+        currency: "USD".to_owned(),
+        rate: rate.to_owned(),
+    };
+    service.upsert_exchange_rate(usd("7")).await.unwrap();
+    for (name, currency) in [("A", "USD"), ("B", "USD"), ("C", "CNY")] {
+        service
+            .create_plan_item(plan(
+                name,
+                "ESSENTIAL_EXPENSE",
+                "10",
+                currency,
+                1,
+                "AMORTIZED",
+                target,
+                None,
+            ))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        service
+            .budget_projection()
+            .await
+            .unwrap()
+            .projected_expenses,
+        "150.00"
+    );
+    let mut temporary = init(target);
+    temporary.rate_overrides.push(RateOverrideDto {
+        currency: "USD".into(),
+        rate: "6.50".into(),
+    });
+    let preview = service.preview_month(temporary).await.unwrap();
+    assert_eq!(
+        preview
+            .items
+            .iter()
+            .map(|v| v.planned_amount.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("65.00"), Some("65.00"), Some("10.00")]
+    );
+    service.upsert_exchange_rate(usd("8")).await.unwrap();
+    assert_eq!(
+        service
+            .budget_projection()
+            .await
+            .unwrap()
+            .projected_expenses,
+        "170.00"
+    );
+    service.initialize_month(init(target)).await.unwrap();
+    assert_eq!(
+        service
+            .month_analytics(target.to_string())
+            .await
+            .unwrap()
+            .expense
+            .planned,
+        "170.00"
+    );
+}
+
+#[test]
+fn projection_keeps_aggregate_principal_wider_than_a_single_entry() {
+    let savings = pfcm_domain::SignedAmount::from_scaled_i64(101).unwrap();
+    assert_eq!(
+        super::service::projected_cash_net(savings, "184467440737095516.14", "0.01").unwrap(),
+        "-184467440737095515.12"
+    );
+    assert_eq!(
+        super::service::projected_cash_net(savings, "0.01", "184467440737095516.14").unwrap(),
+        "184467440737095517.14"
+    );
+}
+
+#[tokio::test]
+async fn projection_rounds_percentages_once_and_matches_month_analytics() {
+    let service = FinanceService::with_clock(
+        open_memory_database().await.unwrap(),
+        std::sync::Arc::new(super::clock::FixedClock("2026-12-12".parse().unwrap())),
+    )
+    .unwrap();
+    service.ensure_default_settings().await.unwrap();
+    let target = "2027-01".parse().unwrap();
+    for (name, category, amount) in [
+        ("工资", "FIXED_INCOME", "100.19"),
+        ("房租", "FIXED_COMMITMENT_EXPENSE", "92.28"),
+    ] {
+        service
+            .create_plan_item(plan(
+                name,
+                category,
+                amount,
+                "CNY",
+                1,
+                "AMORTIZED",
+                target,
+                None,
+            ))
+            .await
+            .unwrap();
+    }
+    let budget = service.budget_projection().await.unwrap();
+    service.initialize_month(init(target)).await.unwrap();
+    let report = service.month_analytics(target.to_string()).await.unwrap();
+    assert_eq!(budget.projected_savings, "7.91");
+    assert_eq!(
+        budget.projected_savings_rate_percent.as_deref(),
+        Some("7.89")
+    );
+    assert_eq!(
+        budget.fixed_commitment_ratio_percent.as_deref(),
+        Some("92.11")
+    );
+    assert_eq!(
+        budget.projected_savings_rate_percent,
+        report.planned_savings_rate_percent
     );
 }
 

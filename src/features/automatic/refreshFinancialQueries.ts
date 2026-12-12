@@ -1,24 +1,41 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
+import { automaticQueryKeys } from "../../shared/api/automatic";
 import { queryKeys } from "../../shared/api/finance";
+import { loanQueryKeys } from "../../shared/api/loans";
+import { specialQueryKeys } from "../../shared/api/specials";
 
-export async function refreshFinancialQueries(queryClient: QueryClient) {
-  await Promise.all([
-    queryClient.invalidateQueries({ queryKey: ["loan-month"] }),
-    queryClient.invalidateQueries({ queryKey: ["loans"] }),
-    queryClient.invalidateQueries({ queryKey: ["loan"] }),
-    queryClient.invalidateQueries({ queryKey: ["monthly-items"] }),
-    queryClient.invalidateQueries({ queryKey: ["actual-entries"] }),
-    queryClient.invalidateQueries({ queryKey: ["month-analytics"] }),
-    queryClient.invalidateQueries({ queryKey: ["month-preview"] }),
-    queryClient.invalidateQueries({ queryKey: ["automatic-occurrences"] }),
-    queryClient.invalidateQueries({ queryKey: ["special-projects"] }),
-    queryClient.invalidateQueries({ queryKey: ["special-project"] }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.existingMonths }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.historyAnalytics }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.historySummary }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.budgetProjection }),
-  ]);
+type FinancialChange =
+  | { kind: "monthly"; month: string }
+  | { kind: "special" | "loan"; id?: string }
+  | { kind: "rule"; deleted?: boolean }
+  | { kind: "interrupted-check" };
+
+export async function refreshFinancialQueries(client: QueryClient, change: FinancialChange) {
+  const keys: QueryKey[] = [];
+  if (change.kind === "rule") {
+    keys.push(queryKeys.plans, queryKeys.rates, ["month-preview"], queryKeys.budgetProjection, automaticQueryKeys.policies);
+    // Removing a source changes the allowed actions on existing snapshots.
+    if (change.deleted) keys.push(["monthly-items"], ["automatic-occurrences"]);
+  } else {
+    // Financial writes change the cash summary even when no loan was edited.
+    const suffix = change.kind === "monthly" ? [change.month] : [];
+    keys.push(
+      ["monthly-items", ...suffix], ["month-analytics", ...suffix], ["month-preview", ...suffix],
+      ["loan-month", ...suffix], ["actual-entries"],
+      queryKeys.existingMonths, queryKeys.historyAnalytics, queryKeys.historySummary,
+    );
+    if (change.kind !== "monthly") keys.push(queryKeys.budgetProjection);
+    if (change.kind === "loan") {
+      keys.push(loanQueryKeys.list, change.id ? loanQueryKeys.detail(change.id) : ["loan"]);
+    } else {
+      keys.push(specialQueryKeys.projects, change.kind === "special" && change.id
+        ? specialQueryKeys.detail(change.id) : ["special-project"]);
+    }
+    if (change.kind === "monthly" || change.kind === "interrupted-check") keys.push(["automatic-occurrences"]);
+    if (change.kind === "interrupted-check") keys.push(queryKeys.startup, loanQueryKeys.list, ["loan"]);
+  }
+  await Promise.all(keys.map((queryKey) => client.invalidateQueries({ queryKey })));
 }
 
 /** Automatic checks only touch the current month's facts and newly initialized budgets. */

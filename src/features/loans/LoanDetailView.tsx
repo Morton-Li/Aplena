@@ -64,7 +64,9 @@ export function LoanDetailView({ detail: loanDetail, archiving, archiveError, on
               <button className="button button-secondary" onClick={onAddAdvance} type="button">{advanceLabel}</button>
               <button className="button button-primary" onClick={onAddPayment} type="button">{loan.direction === "BORROWED" ? "记录还款" : "记录回款"}</button>
             </div></div>
-            <p className="chart-note">{loan.direction === "BORROWED" ? "追加借入与实际还款" : "追加借出与归还"}按日期统一列示。利息和费用按实际收付记录，并同步计入月度收支。</p>
+            <p className="chart-note">{loan.opening_only
+              ? `期初剩余本金 ${formatMoney(loan.principal, loan.currency)} 不计入现金流，仅列示后续往来。`
+              : "首笔本金计入发生月现金流，不能在此修改。"}利息和费用按实际收付记录，并同步计入月度收支。</p>
             <LoanActivityTable detail={loanDetail} onEdit={onEditActivity} onDelete={onDeleteActivity} />
           </section>
 

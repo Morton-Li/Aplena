@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -32,6 +32,28 @@ describe("budget projection sources", () => {
     expect(within(sources).getByRole("link", { name: "管理专项" })).toHaveAttribute("href", "/specials");
     expect(screen.getByText("预算图表")).toBeInTheDocument();
     expect(screen.queryByText("添加周期规则或专项月分配后，这里会汇总下月预计收入、支出与储蓄。")).not.toBeInTheDocument();
+  });
+
+  it("offers rate recovery and keeps rules available after a failed projection", async () => {
+    vi.mocked(getBudgetProjection).mockRejectedValueOnce({
+      error_code: "MISSING_EXCHANGE_RATE", message_key: "error.missing_rate", params: { currency: "USD", targetMonth: "2026-11" },
+    }).mockResolvedValue(projection);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><MemoryRouter><GoalsPage /></MemoryRouter></QueryClientProvider>);
+    expect(await screen.findByText("周期规则 · 2026-11")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "补充汇率" })).toHaveAttribute("href", "/settings");
+    fireEvent.click(screen.getByRole("button", { name: "重试预算" }));
+    expect(await screen.findByText("预算图表")).toBeInTheDocument();
+  });
+
+  it("uses exact cents for small slices in both legend and table", async () => {
+    vi.mocked(getBudgetProjection).mockResolvedValue({ ...projection, essential_expenses: "0.09", discretionary_budget: "1.51" });
+    render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><GoalsPage /></MemoryRouter></QueryClientProvider>);
+    const legend = await screen.findByRole("list", { name: "各类支出占比" });
+    expect(legend).toHaveTextContent("5.63%");
+    const card = within(legend.closest("section")!);
+    fireEvent.click(card.getByRole("button", { name: "查看精确数据" }));
+    expect(card.getByRole("table")).toHaveTextContent("5.63%");
   });
 
   it("leaves next-month rules available while the loan plan blocks forecast totals", async () => {

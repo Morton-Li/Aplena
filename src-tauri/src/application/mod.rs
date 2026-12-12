@@ -7,6 +7,7 @@ mod error;
 mod loans;
 #[cfg(test)]
 mod loans_tests;
+mod monthly_snapshots;
 mod service;
 mod specials;
 

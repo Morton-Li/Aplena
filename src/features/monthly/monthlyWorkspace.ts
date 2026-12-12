@@ -2,7 +2,7 @@ import type { MonthlyItem } from "../../shared/api/finance";
 import { categoryLabel } from "../../shared/formatting/labels";
 
 export type MonthlyFlowFilter = "ALL" | "INCOME" | "EXPENSE";
-export type MonthlyVarianceFilter = "ALL" | MonthlyItem["variance_effect"];
+export type MonthlyVarianceFilter = "ALL" | "NO_BASELINE" | MonthlyItem["variance_effect"];
 export type MonthlySort = "UPDATED" | "NAME" | "ACTUAL" | "VARIANCE" | "COMPLETION";
 
 export interface MonthlyWorkspaceFilters {
@@ -38,7 +38,7 @@ export function defaultActualEntryDate(month: string, now = new Date()) {
 }
 
 export function isActualOnly(item: MonthlyItem) {
-  return item.item_source === "ACTUAL_ONLY";
+  return !hasMonthlyBudgetBaseline(item);
 }
 
 export function isTemporaryItem(item: MonthlyItem) {
@@ -50,7 +50,11 @@ export function isSpecialProjectItem(item: MonthlyItem) {
 }
 
 export function hasMonthlyBudgetBaseline(item: MonthlyItem) {
-  return item.item_source === "PLANNED" && !isTemporaryItem(item);
+  return item.has_plan_baseline;
+}
+
+export function canAddMonthlyEntry(item: MonthlyItem) {
+  return item.can_add_entry;
 }
 
 export function specialProjectLink(item: MonthlyItem) {
@@ -84,7 +88,8 @@ export function filterAndSortMonthlyItems(
       }
       if (filters.category !== "ALL" && item.category !== filters.category) return false;
       if (filters.flow !== "ALL" && item.flow_type !== filters.flow) return false;
-      if (filters.variance !== "ALL" && item.variance_effect !== filters.variance) return false;
+      const variance = hasMonthlyBudgetBaseline(item) ? item.variance_effect : "NO_BASELINE";
+      if (filters.variance !== "ALL" && variance !== filters.variance) return false;
       return true;
     })
     .sort((left, right) => compareMonthlyItems(left, right, filters.sort));
@@ -99,26 +104,18 @@ export function hasActiveMonthlyFilters(filters: MonthlyWorkspaceFilters) {
 }
 
 function compareMonthlyItems(left: MonthlyItem, right: MonthlyItem, sort: MonthlySort) {
-  const result = sort === "NAME"
-    ? left.item_name.localeCompare(right.item_name, "zh-CN")
-    : sort === "ACTUAL"
-      ? numeric(right.actual_amount) - numeric(left.actual_amount)
-      : sort === "VARIANCE"
-        ? absoluteNumeric(right.variance_amount) - absoluteNumeric(left.variance_amount)
-        : sort === "COMPLETION"
-          ? numeric(right.completion_rate_percent) - numeric(left.completion_rate_percent)
-          : right.updated_at.localeCompare(left.updated_at);
+  const result = sort === "UPDATED"
+    ? right.updated_at.localeCompare(left.updated_at)
+    : sort === "NAME" ? 0 : sortAmount(right, sort) - sortAmount(left, sort);
   return result || left.item_name.localeCompare(right.item_name, "zh-CN");
 }
 
-function numeric(value: string | null) {
+function sortAmount(item: MonthlyItem, sort: "ACTUAL" | "VARIANCE" | "COMPLETION") {
+  if (sort !== "ACTUAL" && !hasMonthlyBudgetBaseline(item)) return Number.NEGATIVE_INFINITY;
+  const value = sort === "ACTUAL" ? item.actual_amount
+    : sort === "VARIANCE" ? item.variance_amount : item.completion_rate_percent;
   if (value === null) return Number.NEGATIVE_INFINITY;
   const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
-}
-
-function absoluteNumeric(value: string | null) {
-  if (value === null) return Number.NEGATIVE_INFINITY;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? Math.abs(parsed) : Number.NEGATIVE_INFINITY;
+  if (!Number.isFinite(parsed)) return Number.NEGATIVE_INFINITY;
+  return sort === "VARIANCE" ? Math.abs(parsed) : parsed;
 }

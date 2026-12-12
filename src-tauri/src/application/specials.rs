@@ -13,6 +13,7 @@ use crate::infrastructure::{Store, StoreError, StoredMonthlyItem};
 use super::{
     dto::{ActualEntryDto, ActualEntryInputDto},
     error::AppError,
+    monthly_snapshots::merge_snapshot_on,
     service::{
         FinanceService, actual_entry_dto, parse_actual_entry, parse_month, parse_uuid, timestamp,
     },
@@ -79,7 +80,15 @@ pub struct SpecialAllocationDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ConfirmedAllocationDto {
+    pub id: String,
+    pub amount: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SpecialActualEntryInputDto {
+    pub confirmed_allocation: Option<ConfirmedAllocationDto>,
     pub project_id: String,
     pub month: String,
     pub category: String,
@@ -253,42 +262,11 @@ impl FinanceService {
         let id = parse_uuid(&id, "id")?;
         let store = self.current_store().await;
         let mut transaction = store.pool().begin().await.map_err(database_error)?;
-        let project = project_dto_on(&mut transaction, id).await?;
+        let project = project_record_on(&mut transaction, id).await?;
         let allocations = list_allocations_on(&mut transaction, id).await?;
-        let entry_rows = sqlx::query(
-            "SELECT e.id, m.month, m.category FROM actual_entries e \
-             JOIN monthly_items m ON m.id = e.monthly_item_id \
-             WHERE m.source_special_project_id = ? ORDER BY e.occurred_on, e.created_at, e.id",
-        )
-        .bind(id.to_string())
-        .fetch_all(&mut *transaction)
-        .await
-        .map_err(database_error)?;
-        let mut entries = Vec::with_capacity(entry_rows.len());
-        for row in entry_rows {
-            let entry_id =
-                persisted_uuid(&row.try_get::<String, _>("id").map_err(database_error)?)?;
-            let entry = Store::get_actual_entry_on(&mut transaction, entry_id)
-                .await
-                .map_err(AppError::from)?;
-            entries.push(SpecialActualEntryDto {
-                entry: actual_entry_dto(entry),
-                month: persisted_month(
-                    &row.try_get::<String, _>("month").map_err(database_error)?,
-                )?
-                .to_string(),
-                category: row.try_get("category").map_err(database_error)?,
-            });
-        }
-        let (monthly_totals, detail_group_totals) = detail_totals(&allocations, &entries)?;
+        let rows = Store::list_special_actual_entries_on(&mut transaction, id).await?;
         transaction.commit().await.map_err(database_error)?;
-        Ok(SpecialProjectDetailDto {
-            project,
-            allocations,
-            entries,
-            monthly_totals,
-            detail_group_totals,
-        })
+        project_detail(project, allocations, rows)
     }
 
     pub async fn save_special_allocation(
@@ -473,8 +451,22 @@ impl FinanceService {
             .map_err(database_error)?;
         let project = project_record_on(&mut transaction, project_id).await?;
         // Archiving organizes projects; it must not prevent explicit late financial facts.
-        let allocation = allocation_by_key_on(&mut transaction, project_id, month, category)
-            .await?
+        let allocation =
+            allocation_by_key_on(&mut transaction, project_id, month, category).await?;
+        // Bind consent to what was displayed, inside the same transaction that
+        // freezes the allocation. A boolean cannot detect a changed allocation.
+        if month > self.current_month()?
+            && let Some(pending) = allocation.as_ref().filter(|allocation| !allocation.frozen)
+            && input.confirmed_allocation.as_ref().is_none_or(|accepted| {
+                pending.id != accepted.id || pending.amount != accepted.amount
+            })
+        {
+            return Err(AppError::business(
+                "SPECIAL_FREEZE_CONFIRMATION_REQUIRED",
+                "error.special_freeze_confirmation_required",
+            ));
+        }
+        let allocation = allocation
             .map(|allocation| {
                 Ok::<_, AppError>((
                     persisted_uuid(&allocation.id)?,
@@ -533,55 +525,53 @@ impl FinanceService {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(database_error)?;
+        let created = Self::initialize_special_month_on(&mut transaction, month).await?;
+        transaction.commit().await.map_err(database_error)?;
+        Ok(created)
+    }
+
+    pub(super) async fn initialize_special_month_on(
+        transaction: &mut SqliteConnection,
+        month: YearMonth,
+    ) -> Result<u64, AppError> {
         let allocations = sqlx::query(
-            "SELECT id, project_id, category, amount_scaled FROM special_allocations \
-             WHERE month = ? ORDER BY project_id, category",
+            "SELECT p.*, a.id AS allocation_id, a.category, a.amount_scaled, m.id AS previous_id
+             FROM special_allocations a
+             JOIN special_projects p ON p.id = a.project_id
+             LEFT JOIN monthly_items m ON m.source_special_project_id = a.project_id
+                AND m.month = a.month AND m.category = a.category
+             WHERE a.month = ? AND (m.id IS NULL OR m.item_source = 'ACTUAL_ONLY')
+             ORDER BY a.project_id, a.category",
         )
         .bind(month.database_anchor())
         .fetch_all(&mut *transaction)
         .await
         .map_err(database_error)?;
+        if allocations.is_empty() {
+            return Ok(0);
+        }
+        let settings = Store::get_settings_on(transaction)
+            .await?
+            .ok_or_else(setup_required)?;
         let mut created = 0_u64;
         let now = timestamp();
         for row in allocations {
-            let project_id = persisted_uuid(
-                &row.try_get::<String, _>("project_id")
-                    .map_err(database_error)?,
-            )?;
-            let project = project_record_on(&mut transaction, project_id).await?;
-            let category = parse_expense_category(
-                &row.try_get::<String, _>("category")
-                    .map_err(database_error)?,
-            )?;
-            let existing = Store::get_monthly_item_by_special_month_on(
-                &mut transaction,
-                project_id,
-                month,
-                category,
-            )
-            .await
-            .map_err(AppError::from)?;
-            if existing
-                .as_ref()
-                .is_some_and(|item| item.value.item_source() == MonthlyItemSource::Planned)
-            {
-                continue;
-            }
-            let allocation_id =
-                persisted_uuid(&row.try_get::<String, _>("id").map_err(database_error)?)?;
+            let project = project_record_from_row(&row)?;
+            require_project_currency(&project, settings.value.base_currency())?;
+            let category =
+                parse_expense_category(row.try_get("category").map_err(database_error)?)?;
+            let previous = row
+                .try_get::<Option<&str>, _>("previous_id")
+                .map_err(database_error)?
+                .map(persisted_uuid)
+                .transpose()?;
+            let id = persisted_uuid(row.try_get("allocation_id").map_err(database_error)?)?;
             let amount = persisted_amount(row.try_get("amount_scaled").map_err(database_error)?)?;
-            ensure_special_container_on(
-                &mut transaction,
-                &project,
-                month,
-                category,
-                Some((allocation_id, amount)),
-                &now,
-            )
-            .await?;
+            let snapshot =
+                special_container(previous, &project, month, category, Some((id, amount)))?;
+            merge_snapshot_on(transaction, previous, &snapshot, &now).await?;
             created += 1;
         }
-        transaction.commit().await.map_err(database_error)?;
         Ok(created)
     }
 
@@ -882,14 +872,26 @@ async fn ensure_special_container_on(
         .map_err(AppError::from)?
         .ok_or_else(setup_required)?;
     require_project_currency(project, settings.value.base_currency())?;
+    let previous = existing.as_ref().map(|item| item.value.id());
+    let monthly = special_container(previous, project, month, category, allocation)?;
+    merge_snapshot_on(connection, previous, &monthly, now).await?;
+    Store::get_monthly_item_on(connection, monthly.id())
+        .await
+        .map_err(AppError::from)
+}
+
+fn special_container(
+    previous: Option<Uuid>,
+    project: &ProjectRecord,
+    month: YearMonth,
+    category: Category,
+    allocation: Option<(Uuid, Amount)>,
+) -> Result<MonthlyItem, AppError> {
     let (allocation_id, planned_amount) = allocation
         .map(|(id, amount)| (Some(id), amount))
         .unwrap_or((None, Amount::zero()));
-    let monthly = MonthlyItem::special_project(
-        existing
-            .as_ref()
-            .map(|existing| existing.value.id())
-            .unwrap_or_else(Uuid::new_v4),
+    MonthlyItem::special_project(
+        previous.unwrap_or_else(Uuid::new_v4),
         project.id,
         allocation_id,
         project.name.clone(),
@@ -899,48 +901,47 @@ async fn ensure_special_container_on(
         project.currency.clone(),
         project.note.clone(),
     )
-    .map_err(|error| AppError::from_domain(error, None))?;
-    Store::insert_monthly_item_on(connection, &monthly, now)
-        .await
-        .map_err(AppError::from)?;
-    Store::get_monthly_item_by_special_month_on(connection, project.id, month, category)
-        .await
-        .map_err(AppError::from)?
-        .ok_or_else(|| AppError::business("NOT_FOUND", "error.not_found"))
+    .map_err(|error| AppError::from_domain(error, None))
 }
 
-fn detail_totals(
-    allocations: &[SpecialAllocationDto],
-    entries: &[SpecialActualEntryDto],
-) -> Result<(Vec<SpecialMonthTotalDto>, Vec<SpecialDetailGroupTotalDto>), AppError> {
+fn project_detail(
+    project: ProjectRecord,
+    allocations: Vec<SpecialAllocationDto>,
+    rows: Vec<(crate::infrastructure::StoredActualEntry, Category)>,
+) -> Result<SpecialProjectDetailDto, AppError> {
+    let mut allocated = Decimal::ZERO;
+    let mut net = Decimal::ZERO;
+    let mut entries = Vec::with_capacity(rows.len());
     let mut months = BTreeMap::<String, (Decimal, Option<Decimal>)>::new();
     let mut groups = BTreeMap::<Option<String>, (Decimal, u64)>::new();
-    for allocation in allocations {
-        let total = months
-            .entry(allocation.month.clone())
-            .or_insert((Decimal::ZERO, None));
-        total.0 = checked_add(
-            total.0,
-            parse_amount(&allocation.amount, "amount")?.as_decimal(),
-        )?;
+    for allocation in &allocations {
+        let amount = parse_amount(&allocation.amount, "amount")?.as_decimal();
+        allocated = checked_add(allocated, amount)?;
+        let total = months.entry(allocation.month.clone()).or_default();
+        total.0 = checked_add(total.0, amount)?;
     }
-    for entry in entries {
-        let actual = parse_amount(&entry.entry.amount, "amount")?.as_decimal();
-        let actual = if entry.entry.effect == "DECREASE" {
-            -actual
-        } else {
-            actual
-        };
-        let month = months
-            .entry(entry.month.clone())
-            .or_insert((Decimal::ZERO, None));
-        month.1 = Some(checked_add(month.1.unwrap_or(Decimal::ZERO), actual)?);
-        let group = groups.entry(entry.entry.detail_group.clone()).or_default();
+    for (entry, category) in rows {
+        let actual = entry.value.signed_amount().as_decimal();
+        net = checked_add(net, actual)?;
+        let month = entry.value.occurred_on().year_month().to_string();
+        let totals = months.entry(month.clone()).or_default();
+        totals.1 = Some(checked_add(totals.1.unwrap_or(Decimal::ZERO), actual)?);
+        let group = groups
+            .entry(entry.value.detail_group().map(str::to_owned))
+            .or_default();
         group.0 = checked_add(group.0, actual)?;
         group.1 += 1;
+        entries.push(SpecialActualEntryDto {
+            entry: actual_entry_dto(entry),
+            category: category.code().to_owned(),
+            month,
+        });
     }
-    Ok((
-        months
+    Ok(SpecialProjectDetailDto {
+        project: project_summary(project, allocated, (!entries.is_empty()).then_some(net))?,
+        allocations,
+        entries,
+        monthly_totals: months
             .into_iter()
             .map(|(month, (planned, actual))| SpecialMonthTotalDto {
                 month,
@@ -948,7 +949,7 @@ fn detail_totals(
                 actual_net_amount: actual.map(money),
             })
             .collect(),
-        groups
+        detail_group_totals: groups
             .into_iter()
             .map(
                 |(detail_group, (actual, entry_count))| SpecialDetailGroupTotalDto {
@@ -958,7 +959,7 @@ fn detail_totals(
                 },
             )
             .collect(),
-    ))
+    })
 }
 
 fn require_budget_capacity(total_budget: Amount, allocated: Decimal) -> Result<(), AppError> {

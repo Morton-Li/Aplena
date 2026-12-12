@@ -51,11 +51,11 @@ export interface LoanScheduleRow { due_on: string; principal: string; interest: 
 export interface LoanScheduleInput {
   loanId: string; frequency: LoanFrequency; intervalCount: number; firstDate: string; count: number;
   method: "MANUAL" | "EQUAL_PRINCIPAL" | "ANNUITY"; periodRatePercent: string; note?: string; rows: LoanScheduleRow[];
-  correctPastInstallments?: boolean; expectedCorrectionRevision?: string;
+  correctPastInstallments?: boolean;
 }
 export interface LoanSchedulePreview {
   principal_to_schedule: string; preserved_count: number; rows: LoanScheduleRow[];
-  corrected_past_count: number; correction_revision: string | null;
+  corrected_past_count: number; preview_revision: string;
 }
 export interface LoanDetail {
   loan: Loan; installments: LoanInstallment[]; payments: LoanPayment[]; advances: LoanAdvance[];
@@ -79,7 +79,7 @@ export const createLoan = (input: LoanInput, call: Invoke = invoke) => call<Loan
 export const updateLoanMetadata = (input: { id: string; name: string; counterparty: string; note?: string; archived: boolean; interest?: { rule: LoanInterestRule | null } }, call: Invoke = invoke) => call<void>("update_loan_metadata", { input });
 export const previewLoanInterest = (input: { loanId: string; asOf: string; excludePaymentId?: string }, call: Invoke = invoke) => call<LoanInterestPreview>("preview_loan_interest", { input });
 export const previewLoanSchedule = (input: LoanScheduleInput, call: Invoke = invoke) => call<LoanSchedulePreview>("preview_loan_schedule", { input });
-export const saveLoanSchedule = (input: LoanScheduleInput, call: Invoke = invoke) => call<void>("save_loan_schedule", { input });
+export const saveLoanSchedule = (input: LoanScheduleInput & { expectedPreviewRevision: string }, call: Invoke = invoke) => call<void>("save_loan_schedule", { input });
 export const previewLoanPayment = (input: LoanPaymentInput, call: Invoke = invoke) => call<LoanAllocation[]>("preview_loan_payment", { input });
 export const saveLoanPayment = (input: LoanPaymentInput, call: Invoke = invoke) => call<void>("save_loan_payment", { input });
 export const deleteLoanPayment = (input: { id: string; expectedUpdatedAt: string }, call: Invoke = invoke) => call<void>("delete_loan_payment", { input });

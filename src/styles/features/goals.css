@@ -281,6 +281,46 @@
   font-size: 10px;
 }
 
+.goal-page-header .header-actions {
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.recurring-rules-panel {
+  scroll-margin-top: 18px;
+}
+
+.budget-share-legend {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  font-variant-numeric: var(--amount-font-variant);
+  color: var(--ink-soft);
+}
+
+.budget-share-legend li {
+  display: grid;
+  grid-template-columns: 10px auto minmax(0, 1fr) 60px;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+}
+
+.budget-share-legend li > span:first-child {
+  height: 10px;
+  border-radius: 3px;
+}
+
+.budget-share-legend li > span:last-child,
+.budget-share-legend strong {
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
 .goal-page-header {
   align-items: flex-end;
 }

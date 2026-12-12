@@ -24,7 +24,7 @@
   --radius-card: 10px;
   --control-height: 44px;
   --window-titlebar-height: 30px;
-}
-:root {
+  --card-heading-size: 17px;
+  --amount-font-variant: tabular-nums lining-nums;
   --loan-border: #e2e8f0;
 }

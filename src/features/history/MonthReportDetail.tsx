@@ -54,7 +54,7 @@ function MonthSummary({
           <strong>{formatMoney(metric.actual_to_date, analytics.currency)}</strong>
           <small>
             {hasPlanBaseline
-              ? `计划 ${formatMoney(metric.planned, analytics.currency)} · 差额 ${formatMoney(metric.variance, analytics.currency)}`
+              ? <><span>计划 {formatMoney(metric.planned, analytics.currency)}</span><span>差额 {formatMoney(metric.variance, analytics.currency)}</span></>
               : `${actualLabel} · 无计划基准`}
           </small>
         </article>
@@ -182,7 +182,7 @@ function ProjectRanking({ analytics, hasPlanBaseline }: { analytics: MonthAnalyt
   const [flow, setFlow] = useState<FlowFilter>("EXPENSE");
   const [tableSort, setTableSort] = useState<ProjectTableSort>("ACTUAL");
   const flowProjects = analytics.projects.filter((project) => project.flow_type === flow);
-  const hasFlowPlan = hasPlanBaseline && flowProjects.some(projectHasPlan);
+  const hasFlowPlan = hasPlanBaseline && flowProjects.some((project) => project.has_plan_baseline);
   const tableProjects = [...flowProjects].sort(tableSort === "PLANNED" && hasFlowPlan
     ? compareByPlannedRank
     : compareByActualRank);
@@ -241,7 +241,7 @@ function ProjectComparisonRow({
   hasFlowPlan: boolean;
   month: string;
 }) {
-  const hasPlan = projectHasPlan(project);
+  const hasPlan = project.has_plan_baseline;
   return (
     <tr>
       <td className="ranking-rank-cell">
@@ -290,10 +290,6 @@ function categoryStructureOption(categories: CategoryBreakdown[], hasPlanBaselin
   };
 }
 
-function projectHasPlan(project: ProjectBreakdown) {
-  return !/^0(?:\.0+)?$/.test(project.planned_amount);
-}
-
 function compareByActualRank(left: ProjectBreakdown, right: ProjectBreakdown) {
   return (left.actual_rank ?? Number.MAX_SAFE_INTEGER) - (right.actual_rank ?? Number.MAX_SAFE_INTEGER)
     || left.planned_rank - right.planned_rank
@@ -301,7 +297,8 @@ function compareByActualRank(left: ProjectBreakdown, right: ProjectBreakdown) {
 }
 
 function compareByPlannedRank(left: ProjectBreakdown, right: ProjectBreakdown) {
-  return left.planned_rank - right.planned_rank
+  return Number(right.has_plan_baseline) - Number(left.has_plan_baseline)
+    || left.planned_rank - right.planned_rank
     || (left.actual_rank ?? Number.MAX_SAFE_INTEGER) - (right.actual_rank ?? Number.MAX_SAFE_INTEGER)
     || left.name.localeCompare(right.name, "zh-CN");
 }

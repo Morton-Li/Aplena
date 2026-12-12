@@ -69,7 +69,7 @@ function AutomaticConflictDialog({ occurrence, onClose }: { occurrence: Automati
       actualEntryId: action === "LINK_EXISTING" ? selectedEntryId : undefined,
     }),
     onSuccess: async () => {
-      await refreshFinancialQueries(queryClient);
+      await refreshFinancialQueries(queryClient, { kind: "monthly", month: occurrence.month });
       await automatic.check();
       onClose();
     },

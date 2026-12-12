@@ -26,7 +26,7 @@ vi.mock("../../shared/api/referenceRates", async () => ({
 const item: MonthlyItem = {
   id: "monthly-1", source_plan_item_id: null, source_special_project_id: "trip", source_special_allocation_id: "allocation",
   item_name: "旅行", month: "2026-11", category: "DISCRETIONARY_BUDGET", flow_type: "EXPENSE",
-  recognition_mode: "AMORTIZED", item_source: "PLANNED", item_origin: "SPECIAL_PROJECT", scheduled_date: null,
+  recognition_mode: "AMORTIZED", item_source: "PLANNED", has_plan_baseline: true, can_add_entry: true, item_origin: "SPECIAL_PROJECT", scheduled_date: null,
   planned_amount: "2000.00", actual_amount: "700.00", actual_entry_count: 1, variance_amount: "-1300.00",
   completion_rate_percent: "35.00", variance_effect: "FAVORABLE", currency: "CNY", note: null, created_at: "", updated_at: "",
 };

@@ -60,6 +60,7 @@ export interface SpecialActualEntryInput extends Omit<ActualEntryInput, "id" | "
   projectId: string;
   month: string;
   category: SpecialExpenseCategory;
+  confirmedAllocation?: Pick<SpecialAllocation, "id" | "amount"> | null;
 }
 
 export interface SpecialMonthlyTotal {

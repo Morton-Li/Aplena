@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from "react";
+import { useId, useState, type KeyboardEvent } from "react";
 import { Link } from "react-router-dom";
 
 import type { MonthlyItem } from "../../shared/api/finance";
@@ -14,6 +14,7 @@ import {
   isTemporaryItem,
   monthlyItemCounts,
   specialProjectLink,
+  type MonthlyVarianceFilter,
   type MonthlyWorkspaceFilters,
 } from "./monthlyWorkspace";
 
@@ -27,12 +28,20 @@ interface MonthlyWorkspaceProps {
   selectedItemId: string | null;
 }
 
-const varianceLabels: Record<MonthlyItem["variance_effect"], string> = {
+const varianceLabels: Record<MonthlyVarianceFilter, string> = {
+  ALL: "全部偏差",
+  NO_BASELINE: "无计划基准",
   UNKNOWN: "待形成",
   ON_PLAN: "符合计划",
   FAVORABLE: "有利",
   UNFAVORABLE: "需关注",
 };
+
+const sortLabels: Record<MonthlyWorkspaceFilters["sort"], string> = {
+  UPDATED: "最近更新", NAME: "项目名称", ACTUAL: "实际金额", VARIANCE: "偏差绝对值", COMPLETION: "完成率",
+};
+const sortOptions = Object.entries(sortLabels).map(([value, label]) => ({ value, label }));
+const varianceOptions = Object.entries(varianceLabels).map(([value, label]) => ({ value, label }));
 
 export function MonthlyWorkspace({
   month,
@@ -43,9 +52,18 @@ export function MonthlyWorkspace({
   onSelectItem,
   selectedItemId,
 }: MonthlyWorkspaceProps) {
+  const [expanded, setExpanded] = useState(false);
+  const panelId = useId();
   const counts = monthlyItemCounts(items);
   const categories = Array.from(new Set(items.map((item) => item.category)));
 
+  const choices = [
+    { key: "category", label: categoryLabel(filters.category) },
+    { key: "flow", label: flowLabel(filters.flow) },
+    { key: "variance", label: varianceLabels[filters.variance] },
+    { key: "sort", label: sortLabels[filters.sort] },
+  ] as const;
+  const active = choices.filter(({ key }) => filters[key] !== defaultMonthlyWorkspaceFilters[key]);
   const update = <Key extends keyof MonthlyWorkspaceFilters>(
     key: Key,
     value: MonthlyWorkspaceFilters[Key],
@@ -73,50 +91,48 @@ export function MonthlyWorkspace({
               value={filters.search}
             />
           </label>
-          <Select
-            ariaLabel="财务类别筛选"
-            className="monthly-filter-select"
-            onChange={(value) => update("category", value)}
-            options={[{ value: "ALL", label: "全部分类" }, ...categories.map((value) => ({ value, label: categoryLabel(value) }))]}
-            value={filters.category}
-          />
-          <Select
-            ariaLabel="收支类型筛选"
-            className="monthly-filter-select"
-            onChange={(value) => update("flow", value as MonthlyWorkspaceFilters["flow"])}
-            options={[{ value: "ALL", label: "全部收支" }, { value: "INCOME", label: "收入" }, { value: "EXPENSE", label: "支出" }]}
-            value={filters.flow}
-          />
-          <Select
-            ariaLabel="偏差状态筛选"
-            className="monthly-filter-select"
-            onChange={(value) => update("variance", value as MonthlyWorkspaceFilters["variance"])}
-            options={[
-              { value: "ALL", label: "全部偏差" },
-              { value: "UNFAVORABLE", label: "需关注" },
-              { value: "FAVORABLE", label: "有利" },
-              { value: "ON_PLAN", label: "符合计划" },
-              { value: "UNKNOWN", label: "待形成" },
-            ]}
-            value={filters.variance}
-          />
-          <Select
-            ariaLabel="项目排序"
-            className="monthly-sort-select"
-            onChange={(value) => update("sort", value as MonthlyWorkspaceFilters["sort"])}
-            options={[
-              { value: "UPDATED", label: "最近更新" },
-              { value: "NAME", label: "项目名称" },
-              { value: "ACTUAL", label: "实际金额" },
-              { value: "VARIANCE", label: "偏差绝对值" },
-              { value: "COMPLETION", label: "完成率" },
-            ]}
-            value={filters.sort}
-          />
+          <button className="button button-secondary monthly-filter-toggle" aria-expanded={expanded}
+            aria-controls={panelId} type="button" onClick={() => setExpanded(!expanded)}>
+            {expanded ? "收起筛选" : "筛选与排序"}（{active.length}）
+          </button>
+          <div id={panelId} className={expanded ? "monthly-filter-options expanded" : "monthly-filter-options"}>
+            <Select
+              ariaLabel="财务类别筛选"
+              className="monthly-filter-select"
+              onChange={(value) => update("category", value)}
+              options={[{ value: "ALL", label: "全部分类" }, ...categories.map((value) => ({ value, label: categoryLabel(value) }))]}
+              value={filters.category}
+            />
+            <Select
+              ariaLabel="收支类型筛选"
+              className="monthly-filter-select"
+              onChange={(value) => update("flow", value as MonthlyWorkspaceFilters["flow"])}
+              options={[{ value: "ALL", label: "全部收支" }, { value: "INCOME", label: "收入" }, { value: "EXPENSE", label: "支出" }]}
+              value={filters.flow}
+            />
+            <Select
+              ariaLabel="偏差状态筛选"
+              className="monthly-filter-select"
+              onChange={(value) => update("variance", value as MonthlyWorkspaceFilters["variance"])}
+              options={varianceOptions}
+              value={filters.variance}
+            />
+            <Select
+              ariaLabel="项目排序"
+              className="monthly-sort-select"
+              onChange={(value) => update("sort", value as MonthlyWorkspaceFilters["sort"])}
+              options={sortOptions}
+              value={filters.sort}
+            />
+          </div>
         </div>
 
         <div className="monthly-result-count" aria-live="polite">
           显示 <strong>{visibleItems.length}</strong> / {items.length} 项
+          {active.map(({ key, label }) => (
+            <button key={key} type="button" className="monthly-filter-chip" aria-label={"移除" + label}
+              onClick={() => update(key, defaultMonthlyWorkspaceFilters[key])}>{label} ×</button>
+          ))}
           {hasActiveMonthlyFilters(filters) && (
             <button className="text-button" onClick={() => onFiltersChange(defaultMonthlyWorkspaceFilters)} type="button">清除筛选</button>
           )}
@@ -188,14 +204,14 @@ function MonthlyTableRow({ item, selected, onSelect }: { item: MonthlyItem; sele
       tabIndex={0}
     >
       <th scope="row">
-        <span className="monthly-item-name">{item.item_name}</span>
-        <small>{categoryLabel(item.category)} · {flowLabel(item.flow_type)}{isSpecialProjectItem(item) ? ` · 专项${isActualOnly(item) ? " · 未分配月预算" : ""}` : isTemporaryItem(item) ? " · 临时类目" : isActualOnly(item) ? " · 计划外预算类目" : ""}</small>
+        <span className="monthly-item-name" title={item.item_name}>{item.item_name}</span>
+        <small>{categoryLabel(item.category)} · {flowLabel(item.flow_type)}{isSpecialProjectItem(item) ? ` · 专项${isActualOnly(item) ? " · 未分配月预算" : ""}` : item.source_loan_id ? " · 借贷关联" : isTemporaryItem(item) ? " · 临时类目" : isActualOnly(item) ? " · 计划外预算类目" : ""}</small>
         {specialLink && <Link className="monthly-special-link" onClick={(event) => event.stopPropagation()} to={specialLink}>打开专项</Link>}
         {item.source_loan_id && <Link className="monthly-special-link" onClick={(event) => event.stopPropagation()} to={`/loans?id=${encodeURIComponent(item.source_loan_id)}`}>打开借贷</Link>}
       </th>
-      <td className="numeric-column">{hasBaseline ? formatMoney(item.planned_amount, item.currency) : "—"}</td>
-      <td className="numeric-column monthly-actual-value">{formatMoney(item.actual_amount, item.currency)}</td>
-      <td className={`numeric-column monthly-optional-column variance-${item.variance_effect.toLowerCase()}`}>
+      <td className="numeric-column">{hasBaseline ? formatMoney(item.planned_amount, item.currency) : "计划外"}</td>
+      <td className="numeric-column monthly-actual-value">{formatMoney(item.actual_amount, item.currency, "未录入")}</td>
+      <td className={`numeric-column monthly-optional-column variance-${hasBaseline ? item.variance_effect.toLowerCase() : "unknown"}`}>
         <span>{hasBaseline ? formatMoney(item.variance_amount, item.currency) : "—"}</span>
         <small>{hasBaseline ? varianceLabels[item.variance_effect] : "暂无预算基准"}</small>
       </td>

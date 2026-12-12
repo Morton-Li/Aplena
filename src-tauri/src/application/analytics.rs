@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use pfcm_domain::{Category, FlowType, MonthlyItem, MonthlyItemSource, SignedAmount, YearMonth};
+use pfcm_domain::{Category, FlowType, MonthlyItem, SignedAmount, YearMonth};
 use rust_decimal::{Decimal, RoundingStrategy};
 
 use super::dto::{
@@ -44,10 +44,7 @@ fn build_analytics(
     let actual_expense = sum_actual(items, FlowType::Expense);
     let any_actual = items.iter().any(|item| item.actual_amount().is_some());
     let total_count = items.len();
-    let planned_count = items
-        .iter()
-        .filter(|item| item.item_source() == MonthlyItemSource::Planned)
-        .count();
+    let planned_count = items.iter().filter(|item| item.has_plan_baseline()).count();
     let planned_net = planned_income - planned_expense;
     let actual_net = any_actual
         .then(|| actual_income.unwrap_or(Decimal::ZERO) - actual_expense.unwrap_or(Decimal::ZERO));
@@ -57,12 +54,9 @@ fn build_analytics(
     let savings_rate_variance = actual_savings_rate
         .zip(planned_savings_rate)
         .map(|(actual, planned)| actual - planned);
-    let savings_rate_plan_completion =
-        actual_savings_rate
-            .zip(planned_savings_rate)
-            .and_then(|(actual, planned)| {
-                (planned > Decimal::ZERO).then(|| actual / planned * Decimal::ONE_HUNDRED)
-            });
+    let savings_rate_plan_completion = actual_savings_rate
+        .zip(planned_savings_rate)
+        .and_then(|(actual, planned)| percent_of(actual, planned));
     let categories = CATEGORIES
         .into_iter()
         .map(|category| {
@@ -129,8 +123,13 @@ fn build_analytics(
             .collect::<Vec<_>>();
         planned_order.sort_by(|left, right| {
             items[*right]
-                .planned_amount()
-                .cmp(&items[*left].planned_amount())
+                .has_plan_baseline()
+                .cmp(&items[*left].has_plan_baseline())
+                .then_with(|| {
+                    items[*right]
+                        .planned_amount()
+                        .cmp(&items[*left].planned_amount())
+                })
                 .then_with(|| items[*left].item_name().cmp(items[*right].item_name()))
         });
         for (rank, index) in planned_order.into_iter().enumerate() {
@@ -174,6 +173,7 @@ fn build_analytics(
                 .then(|| actual.map(|actual| actual - planned))
                 .flatten();
             ProjectBreakdownDto {
+                has_plan_baseline: item.has_plan_baseline(),
                 monthly_item_id: item.id().to_string(),
                 name: item.item_name().to_owned(),
                 category: item.category().code().to_owned(),
@@ -182,7 +182,10 @@ fn build_analytics(
                 actual_amount: actual.map(format_amount),
                 variance_amount: variance.map(format_amount),
                 variance_effect: variance_effect(item.flow_type(), variance).to_owned(),
-                planned_share_percent: share_percent(planned, Some(flow_planned_total)),
+                planned_share_percent: item
+                    .has_plan_baseline()
+                    .then(|| share_percent(planned, Some(flow_planned_total)))
+                    .flatten(),
                 actual_share_percent: actual
                     .and_then(|actual| share_percent(actual, flow_actual_total)),
                 planned_rank: planned_ranks[index],
@@ -232,7 +235,18 @@ fn sum_actual(items: &[MonthlyItem], flow_type: FlowType) -> Option<Decimal> {
 }
 
 fn savings_rate(income: Decimal, net_balance: Decimal) -> Option<Decimal> {
-    (income > Decimal::ZERO).then(|| net_balance / income * Decimal::ONE_HUNDRED)
+    percent_of(net_balance, income)
+}
+
+// A small positive planned savings rate combined with a large loss can make
+// the ratio of rates unrepresentable even when every amount is valid.
+fn percent_of(value: Decimal, denominator: Decimal) -> Option<Decimal> {
+    if denominator <= Decimal::ZERO {
+        return None;
+    }
+    value
+        .checked_div(denominator)?
+        .checked_mul(Decimal::ONE_HUNDRED)
 }
 
 fn comparison(
@@ -241,9 +255,9 @@ fn comparison(
     greater_is_favorable: bool,
 ) -> AmountComparisonDto {
     let variance = actual.map(|actual| actual - planned);
-    let completion_percent = (planned > Decimal::ZERO)
-        .then(|| actual.map(|actual| format_percent(actual / planned * Decimal::ONE_HUNDRED)))
-        .flatten();
+    let completion_percent = actual
+        .and_then(|actual| percent_of(actual, planned))
+        .map(format_percent);
     let variance_effect = match variance {
         None => "UNKNOWN",
         Some(variance) if variance.is_zero() => "ON_PLAN",
@@ -266,8 +280,8 @@ fn comparison(
 
 fn share_percent(value: Decimal, total: Option<Decimal>) -> Option<String> {
     total
-        .filter(|total| *total > Decimal::ZERO)
-        .map(|total| format_percent(value / total * Decimal::ONE_HUNDRED))
+        .and_then(|total| percent_of(value, total))
+        .map(format_percent)
 }
 
 fn variance_effect(flow_type: FlowType, variance: Option<Decimal>) -> &'static str {
@@ -397,6 +411,31 @@ mod tests {
             .unwrap();
         assert_eq!(rent.planned_rank, 1);
         assert_eq!(rent.actual_rank, Some(1));
+    }
+
+    #[test]
+    fn an_unrepresentable_completion_ratio_keeps_the_monthly_amounts_readable() {
+        let items = [
+            item(
+                "收入",
+                Category::FixedIncome,
+                "92000000000000000.00",
+                Some("0.01"),
+            ),
+            item(
+                "支出",
+                Category::EssentialExpense,
+                "91999999999999999.99",
+                Some("92000000000000000.00"),
+            ),
+        ];
+        let report = build_month_analytics(YearMonth::new(2026, 6).unwrap(), "CNY", &items);
+        assert_eq!(report.net_balance.planned, "0.01");
+        assert_eq!(
+            report.net_balance.actual_to_date.as_deref(),
+            Some("-91999999999999999.99")
+        );
+        assert_eq!(report.savings_rate_plan_completion_percent, None);
     }
 
     #[test]

@@ -8,6 +8,17 @@ export interface EntryRateSnapshot {
   rebasedOn?: string | null;
 }
 
+/** Match the ledger's final half-up rounding, even for amounts beyond Number.MAX_SAFE_INTEGER. */
+export function convertedEntryAmount(amount: string, rate: string): string | null {
+  if (!/^\d+(?:\.\d{1,2})?$/.test(amount) || !/^\d+(?:\.\d{1,8})?$/.test(rate)) return null;
+  const [units, fraction = ""] = amount.split(".");
+  const [wholeRate, rateFraction = ""] = rate.split(".");
+  const cents = BigInt(units + fraction.padEnd(2, "0"));
+  const factor = BigInt(wholeRate + rateFraction.padEnd(8, "0"));
+  const converted = (cents * factor + 50_000_000n) / 100_000_000n;
+  return (converted / 100n).toString() + "." + (converted % 100n).toString().padStart(2, "0");
+}
+
 export function entryRateSnapshot(
   currency: string,
   baseCurrency: string,

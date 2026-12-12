@@ -1,0 +1,56 @@
+.data-table {
+  width: 100%;
+  margin-top: 14px;
+  border-collapse: collapse;
+}
+
+.data-table th,
+.data-table td {
+  padding: 10px 8px;
+  text-align: right;
+  border-bottom: 1px solid rgb(42 67 55 / 9%);
+  white-space: nowrap;
+}
+
+.data-table th:first-child,
+.data-table td:first-child {
+  text-align: left;
+}
+
+.data-table thead th {
+  font-size: 11px;
+}
+
+.data-table {
+  color: #334155;
+  font-size: 12px;
+  font-variant-numeric: var(--amount-font-variant);
+}
+
+.data-table th,
+.data-table td {
+  border-bottom-color: #e5eaf1;
+}
+
+.data-table thead th {
+  color: #64748b;
+  background: #f8fafc;
+  text-transform: none;
+}
+
+.data-table tbody tr:hover {
+  background: #f8fbff;
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+.financial-table {
+  min-width: 660px;
+}
+
+.financial-table th,
+.financial-table td {
+  height: 36px;
+}

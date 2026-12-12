@@ -45,6 +45,10 @@
   background: var(--surface);
 }
 
+.special-list-controls .special-project-switcher {
+  display: none;
+}
+
 .special-list-controls .search-field,
 .special-list-controls input {
   min-width: 0;
@@ -90,10 +94,17 @@
   color: var(--muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .special-detail-header {
   align-items: flex-start;
+}
+
+.special-detail-header .special-actions {
+  flex-shrink: 0;
+  justify-content: flex-end;
+  max-width: 60%;
 }
 
 .special-detail-header h2 {
@@ -133,6 +144,16 @@
   background: #fff8eb;
   font-size: 13px;
   line-height: 1.6;
+}
+
+.special-freeze-notice p {
+  margin: 0 0 8px;
+}
+
+.special-freeze-notice .check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .special-budget-grid {
@@ -236,11 +257,21 @@
 
 @media (max-width: 1100px) {
   .specials-workspace {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
   }
 
   .special-project-list {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 10px;
+  }
+
+  .special-project-list .special-project-card {
+    display: none;
+  }
+
+  .special-list-controls .special-project-switcher {
+    display: block;
+    min-width: 0;
   }
 
   .special-list-controls,
@@ -249,12 +280,39 @@
   }
 
   .special-list-controls {
-    grid-template-columns: minmax(140px, 1fr) minmax(140px, 1fr) auto;
+    grid-template-columns: minmax(140px, 1fr) minmax(108px, 0.64fr) minmax(130px, 1fr) auto;
     align-items: center;
+    gap: 8px;
+  }
+
+  .special-project-detail {
+    gap: 10px;
+  }
+
+  .special-budget-metric {
+    gap: 4px;
+    padding: 10px 12px;
+  }
+
+  .special-budget-metric strong {
+    font-size: 18px;
+  }
+
+  .specials-page-header p:not(.eyebrow) {
+    display: none;
   }
 }
 
 @media (max-width: 760px) {
+  .special-detail-header .special-actions {
+    max-width: none;
+    justify-content: flex-start;
+  }
+
+  .special-list-controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .special-detail-header,
 .special-section-heading {
     align-items: stretch;

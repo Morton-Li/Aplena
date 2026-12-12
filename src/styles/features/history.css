@@ -1,14 +1,19 @@
 /* history workspace */
 
 .history-summary {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   margin: 18px 0;
 }
 
 .history-summary article {
+  flex: 1 1 0;
+  min-width: min-content;
   padding: 14px;
+  background: var(--surface-soft);
+  border: 1px solid #e2e8f0;
+  border-radius: var(--radius-control);
 }
 
 .history-summary span,
@@ -25,22 +30,23 @@
 
 .history-summary strong {
   margin: 6px 0;
+  font-variant-numeric: var(--amount-font-variant);
+  white-space: nowrap;
   font-family: inherit;
   font-size: 18px;
   font-weight: 500;
 }
 
-@media (max-width: 680px) {
-
-  .history-summary {
-    grid-template-columns: 1fr;
-  }
+.history-summary small {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 9px;
+  white-space: nowrap;
+  font-variant-numeric: var(--amount-font-variant);
 }
 
-.history-summary article {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
+.history-index-header .header-actions {
+  flex-shrink: 0;
 }
 
 .year-report-detail .chart-data-flip {
@@ -151,8 +157,8 @@
 }
 
 .history-year-summary {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   min-width: 0;
   margin: 0;
   border-left: 1px solid #e5eaf1;
@@ -160,8 +166,9 @@
 
 .history-year-summary div {
   display: grid;
+  flex: 1 1 0;
   align-content: center;
-  min-width: 0;
+  min-width: max-content;
   padding: 9px 12px;
 }
 
@@ -176,12 +183,10 @@
 
 .history-year-summary dd {
   margin: 4px 0 0;
-  overflow: hidden;
   color: #1f2937;
   font-size: 12px;
   font-weight: 650;
   font-variant-numeric: tabular-nums lining-nums;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -199,7 +204,11 @@
   color: #334155;
   font-size: 10px;
   font-variant-numeric: tabular-nums lining-nums;
-  table-layout: fixed;
+  table-layout: auto;
+}
+
+.history-year-table .numeric-column {
+  white-space: nowrap;
 }
 
 .history-year-table th,
@@ -365,8 +374,12 @@
 
 @media (max-width: 680px) {
 
-  .history-year-summary {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .history-summary article {
+    flex-basis: 100%;
+  }
+
+  .history-year-summary div {
+    flex-basis: 50%;
   }
 
   .history-year-summary div:nth-child(3) {

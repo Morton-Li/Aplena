@@ -16,6 +16,30 @@ async fn service() -> FinanceService {
     service.ensure_default_settings().await.unwrap();
     service
 }
+fn on_date(store: Store, date: &str) -> FinanceService {
+    FinanceService::with_clock(
+        store,
+        std::sync::Arc::new(super::clock::FixedClock(date.parse().unwrap())),
+    )
+    .unwrap()
+}
+
+async fn commit_schedule(service: &FinanceService, mut input: LoanScheduleInput) {
+    input.expected_preview_revision = Some(
+        service
+            .preview_loan_schedule(input.clone())
+            .await
+            .unwrap()
+            .preview_revision,
+    );
+    service.save_loan_schedule(input).await.unwrap();
+}
+
+async fn commit_payment(service: &FinanceService, mut input: LoanPaymentInput) {
+    input.allocations = service.preview_loan_payment(input.clone()).await.unwrap();
+    service.save_loan_payment(input).await.unwrap();
+}
+
 fn creation(direction: &str, opening_only: bool) -> LoanInput {
     LoanInput {
         id: Uuid::new_v4().to_string(),
@@ -41,7 +65,7 @@ fn schedule(loan: &LoanDto, frequency: LoanFrequency) -> LoanScheduleInput {
         note: None,
         rows: vec![],
         correct_past_installments: false,
-        expected_correction_revision: None,
+        expected_preview_revision: None,
     }
 }
 fn payment(loan: &LoanDto, principal: &str, interest: &str, fees: &str) -> LoanPaymentInput {
@@ -58,6 +82,16 @@ fn payment(loan: &LoanDto, principal: &str, interest: &str, fees: &str) -> LoanP
     }
 }
 
+fn unassigned(mut input: LoanPaymentInput) -> LoanPaymentInput {
+    input.allocations = vec![LoanAllocation {
+        installment_id: None,
+        principal: input.principal.clone(),
+        interest: input.interest.clone(),
+        fees: input.fees.clone(),
+    }];
+    input
+}
+
 fn advance(loan: &LoanDto, principal: &str) -> LoanAdvanceInput {
     LoanAdvanceInput {
         id: Uuid::new_v4().to_string(),
@@ -67,6 +101,144 @@ fn advance(loan: &LoanDto, principal: &str) -> LoanAdvanceInput {
         principal: principal.into(),
         note: Some("追加本金".into()),
     }
+}
+
+#[tokio::test]
+async fn ordinary_schedule_requires_the_same_preview_on_the_same_day_and_contract() {
+    let store = service().await.current_store().await;
+    let today = on_date(store.clone(), "2026-12-12");
+    let tomorrow = on_date(store, "2026-12-13");
+    let loan = today.create_loan(creation("BORROWED", true)).await.unwrap();
+    let mut plan = schedule(&loan, LoanFrequency::Month);
+    plan.first_date = "2026-12-12".into();
+    plan.count = 2;
+    plan.period_rate_percent = "0".into();
+    commit_schedule(&today, plan.clone()).await;
+
+    plan.first_date = "2026-12-13".into();
+    let preview = today.preview_loan_schedule(plan.clone()).await.unwrap();
+    assert_eq!(preview.rows[0].principal.to_string(), "500.00");
+    assert_eq!(
+        today
+            .save_loan_schedule(plan.clone())
+            .await
+            .unwrap_err()
+            .error_code,
+        "LOAN_STALE_RECORD"
+    );
+    plan.expected_preview_revision = Some(preview.preview_revision);
+    assert_eq!(
+        tomorrow
+            .save_loan_schedule(plan.clone())
+            .await
+            .unwrap_err()
+            .error_code,
+        "LOAN_STALE_RECORD"
+    );
+    let preview = tomorrow.preview_loan_schedule(plan.clone()).await.unwrap();
+    assert_eq!(preview.preserved_count, 1);
+    assert_eq!(preview.rows[0].principal.to_string(), "250.00");
+    plan.expected_preview_revision = Some(preview.preview_revision);
+    let mut repayment = payment(&loan, "150", "0", "0");
+    repayment.occurred_on = "2026-12-13".into();
+    let reviewed = tomorrow
+        .preview_loan_payment(repayment.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        tomorrow
+            .save_loan_payment(repayment.clone())
+            .await
+            .unwrap_err()
+            .error_code,
+        "LOAN_ALLOCATION_MISMATCH"
+    );
+    assert!(
+        tomorrow
+            .get_loan(loan.id.clone())
+            .await
+            .unwrap()
+            .payments
+            .is_empty()
+    );
+    repayment.allocations = reviewed.clone();
+    tomorrow.save_loan_payment(repayment).await.unwrap();
+    assert_eq!(
+        tomorrow
+            .save_loan_schedule(plan.clone())
+            .await
+            .unwrap_err()
+            .error_code,
+        "LOAN_STALE_RECORD"
+    );
+    let detail = tomorrow.get_loan(loan.id.clone()).await.unwrap();
+    assert_eq!(detail.versions.len(), 1);
+    assert_eq!(detail.payments[0].allocations, reviewed);
+    commit_schedule(&tomorrow, plan).await;
+    let detail = tomorrow.get_loan(loan.id).await.unwrap();
+    assert_eq!(detail.versions.len(), 2);
+    assert_eq!(
+        detail
+            .installments
+            .iter()
+            .filter(|row| !row.superseded && row.principal == "250.00")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn monthly_cash_and_plan_totals_can_exceed_the_per_contract_limit() {
+    let service = service().await;
+    for _ in 0..2 {
+        let mut input = creation("BORROWED", false);
+        input.principal = "50000000000000000.00".into();
+        let loan = service.create_loan(input).await.unwrap();
+        let mut plan = schedule(&loan, LoanFrequency::Month);
+        plan.count = 1;
+        plan.period_rate_percent = "0".into();
+        commit_schedule(&service, plan).await;
+    }
+    let summary = service.loan_month_summary("2000-01".into()).await.unwrap();
+    let total = "100000000000000000.00";
+    assert_eq!(summary.actual_principal_in, total);
+    assert_eq!(summary.actual_cash_net.as_deref(), Some(total));
+    assert_eq!(summary.planned_borrow_total, total);
+}
+
+#[tokio::test]
+async fn month_summary_includes_both_boundary_dates_and_excludes_adjacent_months() {
+    let service = on_date(service().await.current_store().await, "2024-03-01");
+    let mut input = creation("BORROWED", false);
+    input.started_on = "2023-12-31".into();
+    let loan = service.create_loan(input).await.unwrap();
+    let mut plan = schedule(&loan, LoanFrequency::Month);
+    plan.first_date = "2023-12-31".into();
+    plan.period_rate_percent = "0".into();
+    commit_schedule(&service, plan).await;
+    for date in ["2024-01-01", "2024-02-01", "2024-02-29", "2024-03-01"] {
+        let mut repayment = payment(&loan, "10", "1", "2");
+        repayment.occurred_on = date.into();
+        commit_payment(&service, repayment).await;
+    }
+    for (month, cash, planned) in [
+        ("2023-12", "1000.00", "210.00"),
+        ("2024-01", "-13.00", "250.00"),
+        ("2024-02", "-26.00", "250.00"),
+        ("2024-03", "-13.00", "250.00"),
+    ] {
+        let summary = service.loan_month_summary(month.into()).await.unwrap();
+        assert_eq!(summary.actual_cash_net.as_deref(), Some(cash));
+        assert_eq!(summary.planned_borrow_total, planned);
+    }
+    assert_eq!(
+        service
+            .loan_month_summary("9999-12".into())
+            .await
+            .unwrap()
+            .actual_cash_net,
+        None
+    );
 }
 
 #[tokio::test]
@@ -160,7 +332,7 @@ async fn advances_require_plan_review_and_cannot_fund_earlier_payments() {
     plan.first_date = next_month.first_date().to_string();
     plan.count = 1;
     plan.period_rate_percent = "0".into();
-    service.save_loan_schedule(plan.clone()).await.unwrap();
+    commit_schedule(&service, plan.clone()).await;
     let mut input = advance(&loan, "250");
     service.save_loan_advance(input.clone()).await.unwrap();
 
@@ -182,7 +354,7 @@ async fn advances_require_plan_review_and_cannot_fund_earlier_payments() {
     );
     assert_eq!(
         service
-            .save_loan_payment(repayment.clone())
+            .save_loan_payment(unassigned(repayment.clone()))
             .await
             .unwrap_err()
             .error_code,
@@ -197,7 +369,7 @@ async fn advances_require_plan_review_and_cannot_fund_earlier_payments() {
             .principal_to_schedule,
         "1250.00"
     );
-    service.save_loan_schedule(plan).await.unwrap();
+    commit_schedule(&service, plan).await;
     assert_eq!(
         service
             .budget_projection()
@@ -207,7 +379,7 @@ async fn advances_require_plan_review_and_cannot_fund_earlier_payments() {
         "1250.00"
     );
     repayment.occurred_on = input.occurred_on.clone();
-    service.save_loan_payment(repayment).await.unwrap();
+    commit_payment(&service, repayment).await;
     let detail = service.get_loan(loan.id.clone()).await.unwrap();
     assert_eq!(detail.loan.status, "SETTLED");
 
@@ -277,10 +449,10 @@ async fn explicit_past_installment_correction_keeps_original_rows_and_payments()
         interest: "5".parse().unwrap(),
         fees: "0".parse().unwrap(),
     });
-    service.save_loan_schedule(plan.clone()).await.unwrap();
+    commit_schedule(&service, plan.clone()).await;
     let mut repayment = payment(&loan, "300", "1", "0");
     repayment.occurred_on = "2000-03-10".into();
-    service.save_loan_payment(repayment).await.unwrap();
+    commit_payment(&service, repayment).await;
     let original = service.get_loan(loan.id.clone()).await.unwrap();
     service
         .delete_loan_advance(DeleteLoanActualInput {
@@ -330,7 +502,7 @@ async fn explicit_past_installment_correction_keeps_original_rows_and_payments()
             .error_code,
         "LOAN_STALE_RECORD"
     );
-    plan.expected_correction_revision = Some(preview.correction_revision.unwrap());
+    plan.expected_preview_revision = Some(preview.preview_revision);
     let mut interest_payment = payment(&loan, "0", "1", "0");
     interest_payment.occurred_on = "2000-03-11".into();
     interest_payment.allocations = vec![LoanAllocation {
@@ -353,7 +525,7 @@ async fn explicit_past_installment_correction_keeps_original_rows_and_payments()
 
     plan.rows[1].interest = "4".parse().unwrap();
     let preview = service.preview_loan_schedule(plan.clone()).await.unwrap();
-    plan.expected_correction_revision = preview.correction_revision;
+    plan.expected_preview_revision = Some(preview.preview_revision);
     service.save_loan_schedule(plan).await.unwrap();
     let detail = service.get_loan(loan.id.clone()).await.unwrap();
     assert_eq!(detail.versions.len(), 2);
@@ -399,10 +571,7 @@ async fn preview_of_an_already_committed_request_returns_its_original_allocation
         .create_loan(creation("BORROWED", true))
         .await
         .unwrap();
-    service
-        .save_loan_schedule(schedule(&loan, LoanFrequency::Month))
-        .await
-        .unwrap();
+    commit_schedule(&service, schedule(&loan, LoanFrequency::Month)).await;
     let mut input = payment(&loan, "250", "10", "0");
     input.allocations = service.preview_loan_payment(input.clone()).await.unwrap();
     service.save_loan_payment(input.clone()).await.unwrap();
@@ -428,12 +597,12 @@ async fn editing_payments_preserves_the_principal_basis_already_used_by_later_pl
         let mut plan = schedule(&loan, LoanFrequency::Month);
         plan.first_date = next.first_date().to_string();
         if !paid_before_plan {
-            service.save_loan_schedule(plan.clone()).await.unwrap();
+            commit_schedule(&service, plan.clone()).await;
         }
         let mut input = payment(&loan, "250", "0", "0");
-        service.save_loan_payment(input.clone()).await.unwrap();
+        commit_payment(&service, input.clone()).await;
         plan.count = 3;
-        service.save_loan_schedule(plan).await.unwrap();
+        commit_schedule(&service, plan).await;
         let recorded = service
             .get_loan(loan.id.clone())
             .await
@@ -484,12 +653,12 @@ async fn correcting_a_payment_used_by_a_replacement_plan_requires_plan_review_be
         .unwrap();
     let mut original = schedule(&loan, LoanFrequency::Month);
     original.first_date = next.first_date().to_string();
-    service.save_loan_schedule(original.clone()).await.unwrap();
+    commit_schedule(&service, original.clone()).await;
     let input = payment(&loan, "250", "0", "0");
-    service.save_loan_payment(input.clone()).await.unwrap();
+    commit_payment(&service, input.clone()).await;
     let mut replacement = original.clone();
     replacement.count = 3;
-    service.save_loan_schedule(replacement).await.unwrap();
+    commit_schedule(&service, replacement).await;
     let recorded = service
         .get_loan(loan.id.clone())
         .await
@@ -516,7 +685,7 @@ async fn correcting_a_payment_used_by_a_replacement_plan_requires_plan_review_be
         service.budget_projection().await.unwrap_err().error_code,
         "LOAN_PLAN_REVIEW_REQUIRED"
     );
-    service.save_loan_schedule(original).await.unwrap();
+    commit_schedule(&service, original).await;
     assert_eq!(
         service
             .budget_projection()
@@ -535,7 +704,7 @@ async fn full_principal_payment_can_be_corrected_without_bypassing_the_database_
         .await
         .unwrap();
     let mut input = payment(&loan, "1000", "0", "0");
-    service.save_loan_payment(input.clone()).await.unwrap();
+    commit_payment(&service, input.clone()).await;
     let recorded = service
         .get_loan(loan.id.clone())
         .await
@@ -544,7 +713,7 @@ async fn full_principal_payment_can_be_corrected_without_bypassing_the_database_
         .remove(0);
     input.expected_updated_at = Some(recorded.updated_at);
     input.note = Some("修正备注".into());
-    service.save_loan_payment(input).await.unwrap();
+    commit_payment(&service, input).await;
     assert_eq!(
         service
             .get_loan(loan.id)
@@ -657,9 +826,10 @@ async fn repayments_in_both_directions_separate_principal_from_income_and_expens
         let preview = service.preview_loan_schedule(input.clone()).await.unwrap();
         assert_eq!(preview.rows.len(), 4);
         assert_eq!(preview.principal_to_schedule, "1000.00");
-        service.save_loan_schedule(input).await.unwrap();
+        commit_schedule(&service, input).await;
 
-        let actual = payment(&loan, "400.00", "10.00", "2.00");
+        let mut actual = payment(&loan, "400.00", "10.00", "2.00");
+        actual.allocations = service.preview_loan_payment(actual.clone()).await.unwrap();
         service.save_loan_payment(actual.clone()).await.unwrap();
         service.save_loan_payment(actual).await.unwrap(); // retry cannot post twice
         let detail = service.get_loan(loan.id.clone()).await.unwrap();
@@ -717,12 +887,9 @@ async fn opening_balance_and_partial_repayments_keep_absence_and_cross_month_cor
             .actual_cash_net,
         None
     );
-    service
-        .save_loan_schedule(schedule(&loan, LoanFrequency::Month))
-        .await
-        .unwrap();
+    commit_schedule(&service, schedule(&loan, LoanFrequency::Month)).await;
     let first = payment(&loan, "100.00", "5.00", "0.00");
-    service.save_loan_payment(first.clone()).await.unwrap();
+    commit_payment(&service, first.clone()).await;
     let detail = service.get_loan(loan.id.clone()).await.unwrap();
     assert_eq!(detail.installments[0].paid_principal, "100.00");
     assert_eq!(detail.installments[0].paid_interest, "5.00");
@@ -746,6 +913,7 @@ async fn opening_balance_and_partial_repayments_keep_absence_and_cross_month_cor
             .as_deref(),
         Some("5.00")
     );
+    edit.allocations = preview;
     service.save_loan_payment(edit.clone()).await.unwrap();
     assert_eq!(
         service
@@ -816,17 +984,11 @@ async fn rejects_overpayments_wrong_contract_allocations_and_partial_linked_edit
     let service = service().await;
     let loan = service.create_loan(creation("LENT", true)).await.unwrap();
     let other = service.create_loan(creation("LENT", true)).await.unwrap();
-    service
-        .save_loan_schedule(schedule(&loan, LoanFrequency::Month))
-        .await
-        .unwrap();
-    service
-        .save_loan_schedule(schedule(&other, LoanFrequency::Month))
-        .await
-        .unwrap();
+    commit_schedule(&service, schedule(&loan, LoanFrequency::Month)).await;
+    commit_schedule(&service, schedule(&other, LoanFrequency::Month)).await;
     assert_eq!(
         service
-            .save_loan_payment(payment(&loan, "1000.01", "0", "0"))
+            .save_loan_payment(unassigned(payment(&loan, "1000.01", "0", "0")))
             .await
             .unwrap_err()
             .error_code,
@@ -851,10 +1013,7 @@ async fn rejects_overpayments_wrong_contract_allocations_and_partial_linked_edit
             .error_code,
         "LOAN_ALLOCATION_MISMATCH"
     );
-    service
-        .save_loan_payment(payment(&loan, "100", "10", "0"))
-        .await
-        .unwrap();
+    commit_payment(&service, payment(&loan, "100", "10", "0")).await;
     let monthly = service
         .list_monthly_items("2000-02".into())
         .await
@@ -934,21 +1093,23 @@ async fn plan_replacement_keeps_history_and_paid_facts_and_can_remove_unearned_f
         .unwrap();
     let mut initial = schedule(&loan, LoanFrequency::Month);
     initial.first_date = "2000-01-31".into();
-    service
-        .save_loan_schedule_at(initial, "2000-01-01".parse().unwrap())
-        .await
-        .unwrap();
+    commit_schedule(
+        &on_date(service.current_store().await, "2000-01-01"),
+        initial,
+    )
+    .await;
     let mut actual = payment(&loan, "1000", "10", "0");
     actual.occurred_on = "2000-01-15".into();
-    service.save_loan_payment(actual).await.unwrap();
+    commit_payment(&service, actual).await;
     let mut replacement = schedule(&loan, LoanFrequency::Month);
     replacement.method = "MANUAL".into();
     replacement.rows = vec![];
     replacement.note = Some("提前结清，取消后续未发生利息".into());
-    service
-        .save_loan_schedule_at(replacement, "2000-01-20".parse().unwrap())
-        .await
-        .unwrap();
+    commit_schedule(
+        &on_date(service.current_store().await, "2000-01-20"),
+        replacement,
+    )
+    .await;
     let detail = service.get_loan(loan.id.clone()).await.unwrap();
     assert_eq!(detail.loan.status, "SETTLED");
     assert_eq!(detail.payments.len(), 1);
@@ -994,7 +1155,7 @@ async fn daily_schedules_aggregate_due_dates_into_months_and_budget_includes_onl
     let mut input = schedule(&loan, LoanFrequency::Day);
     input.first_date = next.first_date().to_string();
     input.count = 4;
-    service.save_loan_schedule(input).await.unwrap();
+    commit_schedule(&service, input).await;
     let month = service.loan_month_summary(next.to_string()).await.unwrap();
     assert_eq!(month.planned_borrow_principal, "1000.00");
     assert_eq!(month.planned_borrow_charges, "25.00");
@@ -1047,21 +1208,20 @@ async fn loan_only_cash_months_appear_in_history_and_currency_is_locked_even_wit
 async fn manual_plan_checks_principal_sum_and_preserves_past_unpaid_installments() {
     let service = service().await;
     let loan = service.create_loan(creation("LENT", true)).await.unwrap();
-    service
-        .save_loan_schedule_at(
-            schedule(&loan, LoanFrequency::Month),
-            "2000-01-01".parse().unwrap(),
-        )
-        .await
-        .unwrap();
+    commit_schedule(
+        &on_date(service.current_store().await, "2000-01-01"),
+        schedule(&loan, LoanFrequency::Month),
+    )
+    .await;
     let mut replacement = schedule(&loan, LoanFrequency::Quarter);
     replacement.first_date = "2000-04-30".into();
     replacement.count = 3;
     replacement.period_rate_percent = Decimal::ZERO.to_string();
-    service
-        .save_loan_schedule_at(replacement, "2000-02-01".parse().unwrap())
-        .await
-        .unwrap();
+    commit_schedule(
+        &on_date(service.current_store().await, "2000-02-01"),
+        replacement,
+    )
+    .await;
     let detail = service.get_loan(loan.id.clone()).await.unwrap();
     assert_eq!(
         detail.installments.iter().filter(|v| !v.superseded).count(),
@@ -1082,8 +1242,8 @@ async fn manual_plan_checks_principal_sum_and_preserves_past_unpaid_installments
         fees: "0".parse().unwrap(),
     }];
     assert_eq!(
-        service
-            .save_loan_schedule_at(manual, "2000-02-01".parse().unwrap())
+        on_date(service.current_store().await, "2000-02-01")
+            .save_loan_schedule(manual)
             .await
             .unwrap_err()
             .error_code,
@@ -1135,7 +1295,7 @@ async fn interest_settings_persist_and_previews_use_actual_principal_and_prior_i
         service.save_loan_advance(extra).await.unwrap();
         let mut actual = payment(&loan, "500", "5", "0");
         actual.occurred_on = "2000-04-16".into();
-        service.save_loan_payment(actual.clone()).await.unwrap();
+        commit_payment(&service, actual.clone()).await;
         let preview = service
             .preview_loan_interest(LoanInterestPreviewInput {
                 loan_id: loan.id.clone(),
@@ -1262,6 +1422,39 @@ async fn enabling_or_changing_interest_validates_and_rolls_back_metadata_togethe
 }
 
 #[tokio::test]
+async fn compound_contract_stays_settled_after_archive_when_the_payable_cent_was_paid() {
+    let store = service().await.current_store().await;
+    let february = on_date(store.clone(), "2026-02-01");
+    let mut input = creation("BORROWED", true);
+    input.started_on = "2026-01-01".into();
+    input.principal = "100.49".into();
+    let mut rule = interest_rule(pfcm_domain::LoanInterestMode::Compound);
+    rule.started_on = input.started_on.parse().unwrap();
+    input.interest = Some(rule);
+    let loan = february.create_loan(input).await.unwrap();
+    let mut actual = payment(&loan, "100.49", "1.00", "0");
+    actual.occurred_on = "2026-02-01".into();
+    commit_payment(&february, actual).await;
+    let mut archive = metadata(&loan);
+    archive.archived = true;
+    february.update_loan_metadata(archive).await.unwrap();
+    let may = on_date(store, "2026-05-01");
+    let detail = may.get_loan(loan.id).await.unwrap();
+    assert!(detail.loan.archived);
+    assert_eq!(detail.loan.status, "SETTLED");
+    assert_eq!(
+        detail
+            .interest_summary
+            .unwrap()
+            .amounts
+            .remaining_interest
+            .to_string(),
+        "0.00"
+    );
+    assert_eq!(may.list_loans().await.unwrap()[0].status, "SETTLED");
+}
+
+#[tokio::test]
 async fn unpaid_estimated_interest_prevents_settlement_and_archiving_preserves_the_rule() {
     let service = service().await;
     let mut input = creation("BORROWED", true);
@@ -1270,7 +1463,7 @@ async fn unpaid_estimated_interest_prevents_settlement_and_archiving_preserves_t
     let loan = service.create_loan(input).await.unwrap();
     let mut actual = payment(&loan, "1000", "0", "0");
     actual.occurred_on = "2000-05-01".into();
-    service.save_loan_payment(actual).await.unwrap();
+    commit_payment(&service, actual).await;
     let detail = service.get_loan(loan.id.clone()).await.unwrap();
     assert_eq!(detail.loan.remaining_principal, "0.00");
     assert_eq!(detail.loan.status, "ACTIVE");
@@ -1295,7 +1488,7 @@ async fn unpaid_estimated_interest_prevents_settlement_and_archiving_preserves_t
     );
     let mut interest = payment(&loan, "0", "10", "0");
     interest.occurred_on = "2000-05-01".into();
-    service.save_loan_payment(interest).await.unwrap();
+    commit_payment(&service, interest).await;
     service.update_loan_metadata(archive).await.unwrap();
     let detail = service.get_loan(loan.id).await.unwrap();
     assert!(detail.loan.archived);

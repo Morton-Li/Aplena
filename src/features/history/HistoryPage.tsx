@@ -54,7 +54,7 @@ function HistoryIndex({ months }: { months: MonthSummary[] }) {
 
   return (
     <>
-      <header className="page-header">
+      <header className="page-header history-index-header">
         <div>
           <p className="eyebrow">历史归档</p>
           <h1>历史报表</h1>

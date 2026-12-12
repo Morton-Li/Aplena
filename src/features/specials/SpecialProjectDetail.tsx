@@ -40,6 +40,7 @@ export function SpecialProjectDetail({ detail, currentMonth, archiving, onEditPr
         {project.note && <p className="special-project-note">{project.note}</p>}
       </div>
       <div className="special-actions">
+        <button className="button button-primary" onClick={onAddEntry} type="button">{project.archived ? "补录支出或退款" : "添加支出或退款"}</button>
         <button className="button button-secondary" onClick={onEditProject} type="button">编辑专项</button>
         <button className="button button-quiet" disabled={archiving} onClick={onArchive} type="button">{archiving ? "更新中…" : project.archived ? "恢复专项" : "归档专项"}</button>
       </div>
@@ -57,7 +58,7 @@ export function SpecialProjectDetail({ detail, currentMonth, archiving, onEditPr
 
     <section className="report-card special-section" aria-label="专项月预算分配">
       <div className="special-section-heading">
-        <div><p className="section-label">Monthly Allocation</p><h3>月预算分配</h3></div>
+        <h3>月预算分配</h3>
         <button className="button button-secondary" disabled={project.archived} onClick={onAddAllocation} type="button">添加月分配</button>
       </div>
       <p className="chart-note">每个分类直接计入指定月份。已形成快照的分配保持冻结，未冻结的未来分配可以调整或删除。</p>
@@ -85,8 +86,7 @@ export function SpecialProjectDetail({ detail, currentMonth, archiving, onEditPr
 
     <section className="report-card special-section" aria-label="专项实际条目">
       <div className="special-section-heading">
-        <div><p className="section-label">Actual Entries</p><h3>实际支出与退款</h3></div>
-        <button className="button button-primary" onClick={onAddEntry} type="button">{project.archived ? "补录支出或退款" : "添加支出或退款"}</button>
+        <h3>实际支出与退款</h3>
       </div>
       <p className="chart-note">按发生月份记录；这里与月工作区展示同一条实际记录。退款计入退款发生月，可使专项净剩余增加。</p>
       {entries.length > 0 && <div className="special-entry-filters" aria-label="实际条目筛选">
@@ -116,7 +116,7 @@ export function SpecialProjectDetail({ detail, currentMonth, archiving, onEditPr
 
     <div className="special-analysis-grid">
       <section className="report-card special-section" aria-label="专项月份分析">
-        <div className="special-section-heading"><div><p className="section-label">By Month</p><h3>月份分析</h3></div></div>
+        <div className="special-section-heading"><h3>月份分析</h3></div>
         {detail.monthly_totals.length === 0 ? <p className="special-empty-copy">添加月分配或实际条目后可查看月份分析。</p> : <div className="table-scroll special-table-scroll"><table className="data-table">
           <caption className="sr-only">{project.name}月份分析</caption>
           <thead><tr><th scope="col">月份</th><th scope="col">月预算</th><th scope="col">实际净支出</th></tr></thead>
@@ -124,7 +124,7 @@ export function SpecialProjectDetail({ detail, currentMonth, archiving, onEditPr
         </table></div>}
       </section>
       <section className="report-card special-section" aria-label="专项明细组分析">
-        <div className="special-section-heading"><div><p className="section-label">By Detail Group</p><h3>明细组分析</h3></div></div>
+        <div className="special-section-heading"><h3>明细组分析</h3></div>
         <p className="chart-note">明细组用于区分专项内的用途，支出分类仍使用现有三类。</p>
         {detail.detail_group_totals.length === 0 ? <p className="special-empty-copy">记录实际条目后可查看明细组净支出。</p> : <div className="table-scroll special-table-scroll"><table className="data-table">
           <caption className="sr-only">{project.name}明细组分析</caption>
