@@ -54,7 +54,7 @@ function MonthSummary({
           <strong>{formatMoney(metric.actual_to_date, analytics.currency)}</strong>
           <small>
             {hasPlanBaseline
-              ? <><span className="history-amount">计划 {formatMoney(metric.planned, analytics.currency)}</span>{" · "}<span className="history-amount">差额 {formatMoney(metric.variance, analytics.currency)}</span></>
+              ? <><span>计划 {formatMoney(metric.planned, analytics.currency)}</span><span>差额 {formatMoney(metric.variance, analytics.currency)}</span></>
               : `${actualLabel} · 无计划基准`}
           </small>
         </article>
