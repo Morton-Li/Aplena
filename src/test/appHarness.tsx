@@ -501,20 +501,6 @@ export function installHarness(options: HarnessOptions = {}) {
         return { months: options.history ?? [options.analytics ?? monthAnalytics()] } as T;
       case "get_budget_projection":
         return (options.projection ?? projection) as T;
-      case "preview_plan_item": {
-        const request = args?.request as {
-          planItem: { recognitionMode: string };
-        };
-        return {
-          effective: true,
-          recognized_in_target_month: request.planItem.recognitionMode === "AMORTIZED",
-          monthly_equivalent: "100.00",
-          recognized_amount:
-            request.planItem.recognitionMode === "AMORTIZED" ? "100.00" : null,
-          scheduled_date: request.planItem.recognitionMode === "PAYMENT" ? "2026-08-31" : null,
-          base_currency: "CNY",
-        } as T;
-      }
       case "create_plan_item": {
         const input = args?.input as {
           name: string;

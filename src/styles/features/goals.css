@@ -62,39 +62,6 @@
   font-size: 11px;
 }
 
-.preview-card {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
-  padding: 14px;
-  background: #dde8d9;
-  border: 1px solid #cadbc7;
-  border-radius: 12px;
-}
-
-.preview-card span,
-.preview-card strong {
-  display: block;
-}
-
-.preview-card span {
-  color: #6a796f;
-  font-size: 11px;
-}
-
-.preview-card strong {
-  margin-top: 5px;
-  font-size: 11px;
-  line-height: 1.4;
-}
-
-@media (max-width: 1040px) {
-
-  .preview-card {
-    grid-template-columns: repeat(3, 1fr);
-  }
-}
-
 @media (max-width: 760px) {
 
   .mode-options {

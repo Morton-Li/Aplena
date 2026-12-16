@@ -25,42 +25,49 @@ export function LoanPaymentEditor({ detail, payment, onClose, onSaved }: { detai
   const installments = useMemo(() => detail.installments.filter((row) =>
     !row.superseded && row.remaining_total !== "0.00"), [detail.installments]);
   const scheduled = installments.length > 0 || Boolean(payment?.allocations.some((row) => row.installmentId));
-  // null needs a preview. An empty array means the user cleared every allocation.
-  const [allocations, setAllocations] = useState<LoanAllocation[] | null>(payment?.allocations ?? null);
-  const input = (rows: LoanAllocation[]): LoanPaymentInput => ({
-    id, loanId: loan.id, expectedUpdatedAt: payment?.updated_at, occurredOn: occurred,
-    amount, fees, note: note || undefined, allocations: rows,
-  });
+  // null permits automatic allocation. An empty array is an explicitly cleared draft.
+  const [manual, setManual] = useState<LoanAllocation[] | null>(null);
+  const original = payment && amount === payment.amount && fees === payment.fees ? payment.allocations : null;
+  const allocations = manual ?? original;
+  const allocationError = scheduled && allocations ? validateAllocations(allocations, { amount, fees }) : null;
   const mutation = useMutation({
-    mutationFn: (rows: LoanAllocation[]) => saveLoanPayment(input(rows)),
-    onSuccess: onSaved,
+    mutationFn: async (action: "save" | "adjust") => {
+      const draft: LoanPaymentInput = {
+        id, loanId: loan.id, expectedUpdatedAt: payment?.updated_at, occurredOn: occurred,
+        amount, fees, note: note || undefined, allocations: [],
+      };
+      let rows = allocations;
+      if (!scheduled) rows = [{ installmentId: null, amount, fees }];
+      else if (action === "adjust" || rows === null) rows = await previewLoanPayment(draft);
+      if (!rows.length) throw new Error("未找到可分配的期次，请核对金额。");
+      if (action === "adjust") return rows;
+      await saveLoanPayment({ ...draft, allocations: rows });
+    },
+    onSuccess: (rows) => {
+      if (rows) setManual(rows);
+      else return onSaved();
+    },
     onSettled: () => { lock.current = false; },
   });
-  const preview = useMutation({
-    mutationFn: (rows: LoanAllocation[]) => previewLoanPayment(input(rows)),
-    onSuccess: setAllocations,
-  });
-  const busy = mutation.isPending || preview.isPending;
+  const busy = mutation.isPending;
   const close = () => { if (!busy && !lock.current) onClose(); };
-  const invalidate = () => { setAllocations(null); preview.reset(); mutation.reset(); };
-  const allocationError = scheduled && allocations ? validateAllocations(allocations, { amount, fees }) : null;
-  const allocate = (rows: LoanAllocation[]) => {
-    if (busy || lock.current) return;
+  const changeAmounts = (value: string, extraFees: string) => {
+    setAmount(value);
+    setExtra(extraFees);
+    if (manual?.length === 1) setManual([{ ...manual[0], amount: value, fees: extraFees || "0.00" }]);
     mutation.reset();
-    preview.mutate(rows);
-  };
-  const save = () => {
-    if (busy || lock.current || allocationError) return;
-    const rows = scheduled ? allocations : [{ installmentId: null, amount, fees }];
-    if (!rows?.length) return;
-    lock.current = true;
-    mutation.mutate(rows);
   };
   const today = localToday();
   const currentBalance = parseCents(loan.remaining_balance);
   const hasPlannedFees = (parseCents(loan.remaining_fees) ?? 0n) > 0n;
   const paid = parseCents(amount);
   const feeAmount = parseCents(fees);
+  const hasAmount = paid !== null && paid >= 0n && feeAmount !== null && feeAmount >= 0n && paid + feeAmount > 0n;
+  const submit = (action: "save" | "adjust") => {
+    if (busy || lock.current || !hasAmount || (action === "save" && allocationError)) return;
+    lock.current = true;
+    mutation.mutate(action);
+  };
   const showBalance = !payment && occurred === today && currentBalance !== null;
   const installmentOptions = useMemo(() => [
     { value: "", label: "按期次填入金额（可选）" },
@@ -69,25 +76,18 @@ export function LoanPaymentEditor({ detail, payment, onClose, onSaved }: { detai
 
   return <Dialog eyebrow={loan.name} className="loan-dialog" title={(payment ? "编辑" : "记录") + action} size={scheduled ? "wide" : "standard"} onClose={close} footer={<>
     <button className="button button-quiet" disabled={busy} onClick={close} type="button">取消</button>
-    {scheduled && <button className="button button-secondary" disabled={busy || Boolean(allocationError)} form={form} type="submit">
-      {preview.isPending ? "分配中…" : "预览分配"}
-    </button>}
-    <button className="button button-primary" disabled={busy || (scheduled && (!allocations?.length || Boolean(allocationError)))} form={form}
-      type={scheduled ? "button" : "submit"} onClick={scheduled ? save : undefined}>
-      {mutation.isPending ? "保存中…" : "保存" + action}
+    <button className="button button-primary" disabled={busy || !hasAmount || Boolean(allocationError)} form={form} type="submit">
+      {busy && mutation.variables === "save" ? "保存中…" : "保存" + action}
     </button>
   </>}>
-    <form id={form} className="loan-form" onSubmit={(event) => {
-      event.preventDefault();
-      if (scheduled) { if (!allocationError) allocate(allocations ?? []); }
-      else save();
-    }}><fieldset disabled={busy}>
+    <form id={form} className="loan-form" onSubmit={(event) => { event.preventDefault(); submit("save"); }}><fieldset disabled={busy}>
       {showBalance && <div className="loan-balance-line">
         <span>{borrowed ? "待还本息" : "待收本息"} <strong>{formatMoney(loan.remaining_balance, loan.currency)}</strong></span>
         {(currentBalance > 0n || hasPlannedFees) && <button className="text-button" type="button" onClick={() => {
           setAmount(loan.remaining_balance!);
           if (hasPlannedFees) setExtra(loan.remaining_fees);
-          invalidate();
+          setManual((current) => current?.length === 0 ? current : null);
+          mutation.reset();
         }}>{borrowed ? "全部还清" : "全部收回"}</button>}
       </div>}
       {!payment && scheduled && <Select ariaLabel="按期次填入金额" value="" onChange={(id) => {
@@ -96,12 +96,12 @@ export function LoanPaymentEditor({ detail, payment, onClose, onSaved }: { detai
         const value = formatCents(sumAmounts([row.remaining_principal, row.remaining_interest]))!;
         setAmount(value);
         setExtra(row.remaining_fees);
-        invalidate();
-        setAllocations([{ installmentId: id, amount: value, fees: row.remaining_fees }]);
+        mutation.reset();
+        setManual([{ installmentId: id, amount: value, fees: row.remaining_fees }]);
       }} options={installmentOptions} />}
       <div className="loan-form-grid">
-        <label>{action}金额（{loan.currency}）<input autoFocus data-dialog-initial-focus required inputMode="decimal" pattern={amountPattern} value={amount} onChange={(event) => { setAmount(event.target.value); invalidate(); }} /></label>
-        <label>额外费用（{loan.currency}）<input inputMode="decimal" pattern={amountPattern} placeholder="可选" value={extra} onChange={(event) => { setExtra(event.target.value); invalidate(); }} /></label>
+        <label>{action}金额（{loan.currency}）<input autoFocus data-dialog-initial-focus required inputMode="decimal" pattern={amountPattern} value={amount} onChange={(event) => changeAmounts(event.target.value, extra)} /></label>
+        <label>额外费用（{loan.currency}）<input inputMode="decimal" pattern={amountPattern} placeholder="可选" value={extra} onChange={(event) => changeAmounts(amount, event.target.value)} /></label>
       </div>
       {paid !== null && feeAmount !== null && (showBalance || feeAmount > 0n) && <div className="loan-balance-line" role="status">
         {feeAmount > 0n && <span>{borrowed ? "合计支付" : "合计收回"} <strong>{formatMoney(formatCents(paid + feeAmount), loan.currency)}</strong></span>}
@@ -109,20 +109,27 @@ export function LoanPaymentEditor({ detail, payment, onClose, onSaved }: { detai
           ? <span className="danger-text">超过当前本息余额</span>
           : <span>{action}后剩余 <strong>{formatMoney(formatCents(currentBalance - paid), loan.currency)}</strong></span>)}
       </div>}
-      <label>发生日期<input type="date" required min={loan.started_on} max={today} value={occurred} onChange={(event) => { setOccurred(event.target.value); invalidate(); }} /></label>
+      <label>发生日期<input type="date" required min={loan.started_on} max={today} value={occurred} onChange={(event) => { setOccurred(event.target.value); mutation.reset(); }} /></label>
+      {scheduled && !allocations && <div className="loan-balance-line">
+        <span>按到期日自动分配</span>
+        <button className="text-button" type="button" disabled={!hasAmount} onClick={(event) => {
+          if (event.currentTarget.form?.reportValidity()) submit("adjust");
+        }}>{busy && mutation.variables === "adjust" ? "分配中…" : "手动分配"}</button>
+      </div>}
       <label>备注（可选）<textarea rows={2} value={note} onChange={(event) => setNote(event.target.value)} /></label>
       {payment && !payment.merged_payment && <small>旧记录仅改备注会保留原入账方式。更改金额、日期或分配后按本息合并入账。</small>}
-    </fieldset></form>
-    {scheduled && allocations && <LoanAllocationTable
-      title={"本次" + action + "分配"}
-      rows={allocations}
-      installments={detail.installments}
-      original={payment?.allocations}
-      busy={busy}
-      error={allocationError}
-      onChange={(rows) => { preview.reset(); mutation.reset(); setAllocations(rows); }}
-      onReset={() => allocate([])}
-    />}
-    <LoanEditorError error={preview.error ?? mutation.error} />
+    </fieldset>
+      {scheduled && allocations && <LoanAllocationTable
+        title={"本次" + action + "分配"}
+        rows={allocations}
+        installments={detail.installments}
+        original={payment?.allocations}
+        busy={busy}
+        error={allocationError}
+        onChange={(rows) => { mutation.reset(); setManual(rows); }}
+        onReset={() => submit("adjust")}
+      />}
+    </form>
+    <LoanEditorError error={mutation.error} />
   </Dialog>;
 }

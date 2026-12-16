@@ -1002,8 +1002,8 @@
   text-align: right;
 }
 
-.ranking-comparison-table {
-  min-width: 760px;
+.ranking-comparison-table .ranking-project-cell {
+  text-align: left;
 }
 
 .ranking-comparison-table th,

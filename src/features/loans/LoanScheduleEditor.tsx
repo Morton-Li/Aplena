@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useId, useRef, useState, type FormEvent } from "react";
-import { loanFrequencyLabels, loanQueryKeys, previewLoanSchedule, saveLoanSchedule, type LoanDetail, type LoanFrequency, type LoanInstallment, type LoanScheduleInput, type LoanSchedulePreview, type LoanScheduleRow } from "../../shared/api/loans";
+import { useId, useRef, useState } from "react";
+import { loanFrequencyLabels, loanQueryKeys, previewLoanSchedule, saveLoanSchedule, type LoanDetail, type LoanFrequency, type LoanInstallment, type LoanScheduleInput, type LoanScheduleRow } from "../../shared/api/loans";
 import { Dialog } from "../../shared/components/Dialog";
 import { Select } from "../../shared/components/Select";
 import { isAppError } from "../../shared/formatting/errors";
@@ -31,7 +31,6 @@ export function LoanScheduleEditor({ detail, onClose, onSaved }: { detail: LoanD
   const [correctionAvailable, setCorrectionAvailable] = useState(false);
   const [correctPastInstallments, setCorrectPastInstallments] = useState(false);
   const [correctionRows, setCorrectionRows] = useState<LoanScheduleRow[]>([]);
-  const [preview, setPreview] = useState<LoanSchedulePreview | null>(null);
   const [page, setPage] = useState(0);
   const method = correctPastInstallments ? "MANUAL" : regularMethod;
   const [rows, setRows] = correctPastInstallments ? [correctionRows, setCorrectionRows] : [futureRows, setFutureRows];
@@ -40,24 +39,27 @@ export function LoanScheduleEditor({ detail, onClose, onSaved }: { detail: LoanD
     method, periodRatePercent: method === "MANUAL" ? "0" : rate, note: note || undefined, rows: method === "MANUAL" ? rows : [],
     correctPastInstallments: correctPastInstallments || undefined,
   });
-  const invalidateStaleDetail = (error: unknown) => {
-    if (isAppError(error) && error.error_code === "LOAN_STALE_RECORD") {
-      void queryClient.invalidateQueries({ queryKey: loanQueryKeys.detail(detail.loan.id) });
-    }
-  };
   const mutation = useMutation({
-    mutationFn: (reviewed: LoanSchedulePreview) => saveLoanSchedule({ ...input(), expectedPreviewRevision: reviewed.preview_revision }),
-    onSuccess: onSaved,
-    onError: (error) => { setPreview(null); invalidateStaleDetail(error); },
-    onSettled: () => { lock.current = false; },
-  });
-  const checking = useMutation({
-    mutationFn: () => previewLoanSchedule(input()),
-    onSuccess: (value) => { setPreview(value); setPage(0); },
+    mutationFn: async (action: "save" | "adjust") => {
+      const draft = input();
+      const plan = await previewLoanSchedule(draft);
+      if (action === "adjust") return plan.rows;
+      if (!plan.preview_revision) throw new Error("未获取到计划版本，请重新保存。");
+      await saveLoanSchedule({ ...draft, expectedPreviewRevision: plan.preview_revision });
+    },
+    onSuccess: (generated) => {
+      if (!generated) return onSaved();
+      setFutureRows(generated);
+      setMethod("MANUAL");
+      setPage(0);
+    },
     onError: (error) => {
-      setPreview(null);
-      invalidateStaleDetail(error);
-      if (isAppError(error) && error.error_code === "LOAN_PAST_INSTALLMENTS_CORRECTION_REQUIRED") {
+      if (!isAppError(error)) return;
+      if (error.error_code === "LOAN_STALE_RECORD") {
+        setCorrectPastInstallments(false);
+        void queryClient.invalidateQueries({ queryKey: loanQueryKeys.detail(detail.loan.id) });
+      }
+      if (error.error_code === "LOAN_PAST_INSTALLMENTS_CORRECTION_REQUIRED") {
         if (!correctionAvailable) {
           const pastRows = detail.installments.filter((row) => !row.superseded && row.due_on < today && row.remaining_principal !== "0.00");
           setCorrectionRows([...pastRows.map(unpaidInstallment), ...futureRows]);
@@ -65,10 +67,11 @@ export function LoanScheduleEditor({ detail, onClose, onSaved }: { detail: LoanD
         setCorrectionAvailable(true);
       }
     },
+    onSettled: () => { lock.current = false; },
   });
-  const busy = mutation.isPending || checking.isPending;
+  const busy = mutation.isPending;
   const close = () => { if (!busy && !lock.current) onClose(); };
-  const invalidate = () => { setPreview(null); checking.reset(); mutation.reset(); };
+  const invalidate = mutation.reset;
   const changeRow = (index: number, field: keyof LoanScheduleRow, value: string) => {
     setRows((current) => current.map((row, position) => position === index ? { ...row, [field]: value } : row));
     invalidate();
@@ -78,38 +81,28 @@ export function LoanScheduleEditor({ detail, onClose, onSaved }: { detail: LoanD
     setPage(Math.floor(rows.length / pageSize));
     invalidate();
   };
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
+  const submit = (action: "save" | "adjust") => {
     if (busy || lock.current) return;
-    mutation.reset();
-    checking.mutate();
-  };
-  const save = () => {
-    if (!preview?.preview_revision || busy || lock.current) return;
     lock.current = true;
-    mutation.mutate(preview);
+    mutation.mutate(action);
   };
-  const visibleRows = method === "MANUAL" ? rows : preview?.rows ?? [];
-  const pages = Math.max(1, Math.ceil(visibleRows.length / pageSize));
+  const pages = Math.max(1, Math.ceil(rows.length / pageSize));
   const currentPage = Math.min(page, pages - 1);
   const start = currentPage * pageSize;
   return <Dialog eyebrow={detail.loan.name} title={detail.versions.length ? "调整后续还款计划" : "建立还款计划"}
     size="wide" className="loan-dialog loan-plan-dialog" onClose={close} footer={<>
       <button className="button button-quiet" disabled={busy} onClick={close} type="button">取消</button>
-      <button className="button button-secondary" disabled={busy} form={form} type="submit">
-        {checking.isPending ? "核对中…" : "预览并核对"}
-      </button>
-      <button className="button button-primary" disabled={busy || !preview?.preview_revision} onClick={save} type="button">
-        {mutation.isPending ? "保存中…" : "保存计划"}
+      <button className="button button-primary" disabled={busy} form={form} type="submit">
+        {busy && mutation.variables === "save" ? "保存中…" : "保存计划"}
       </button>
     </>}>
     {method !== "MANUAL" && <p className="dialog-intro">短月取月末，之后恢复原日期。节假日不顺延。</p>}
-    <form id={form} className="loan-form" onSubmit={submit}><fieldset disabled={busy}>
+    <form id={form} className="loan-form" onSubmit={(event) => { event.preventDefault(); submit("save"); }}><fieldset disabled={busy}>
       {correctionAvailable && <label className="loan-checkbox">
         <input type="checkbox" checked={correctPastInstallments} onChange={(event) => { setCorrectPastInstallments(event.target.checked); setPage(0); invalidate(); }} />
         更正逾期未清偿期次
       </label>}
-      {correctPastInstallments && <p className="dialog-intro">请核对逾期未还本金和后续分期。旧计划和收付记录会保留。待安排本金 {formatMoney(detail.loan.remaining_principal, detail.loan.currency)}。</p>}
+      {correctPastInstallments && <p className="dialog-intro">待安排本金 {formatMoney(detail.loan.remaining_principal, detail.loan.currency)}。更正后保留旧计划和收付记录。</p>}
       <div className="loan-form-grid">
         <label>周期单位<Select ariaLabel="周期单位" value={frequency} onChange={(value) => { setFrequency(value as LoanFrequency); invalidate(); }} options={Object.entries(loanFrequencyLabels).map(([value, label]) => ({ value, label }))} /></label>
         <label>每隔几个周期<input type="number" required min="1" max="10000" step="1" value={interval} onChange={(event) => { setInterval(event.target.value); invalidate(); }} /></label>
@@ -120,50 +113,54 @@ export function LoanScheduleEditor({ detail, onClose, onSaved }: { detail: LoanD
           <label>每期利率（%）<input required inputMode="decimal" pattern="[0-9]+([.][0-9]{1,8})?" value={rate} onChange={(event) => { setRate(event.target.value); invalidate(); }} /><small>每 {interval} {loanFrequencyLabels[frequency]}为一期，无息填 0。按天计息请手动分期。</small></label>
         </>}
       </div>
+      {method !== "MANUAL" && <div className="loan-actions">
+        <button className="text-button" type="button" onClick={(event) => {
+          if (event.currentTarget.form?.reportValidity()) submit("adjust");
+        }}>{busy && mutation.variables === "adjust" ? "生成中…" : "手动调整分期"}</button>
+      </div>}
       <label>变更说明（可选）<input value={note} onChange={(event) => { setNote(event.target.value); invalidate(); }} placeholder="例如提前还款后重排、约定延期" /></label>
     </fieldset></form>
-    {preview && <div className="success-banner" role="status">本金 {formatMoney(preview.principal_to_schedule, detail.loan.currency)}。{preview.corrected_past_count > 0 ? `替换 ${preview.corrected_past_count} 个逾期未清偿期次，` : ""}保留 {preview.preserved_count} 期，新增 {preview.rows.length} 期。</div>}
-    {method === "MANUAL" && <div className="loan-actions">
-      <button className="button button-secondary" type="button" disabled={busy} onClick={addRow}>添加一期</button>
-      <small>日期须递增，本金合计须等于待安排本金。提前结清可清空后续计划。</small>
-    </div>}
-    {visibleRows.length > 0 && <div className="table-scroll loan-table-scroll">
-      <table className="data-table loan-edit-table">
-        <caption className="sr-only">待保存的还款计划</caption>
-        <thead><tr>
-          <th>期次</th><th>还款日期</th><th>本金</th><th>利息</th><th>额外费用</th>{method === "MANUAL" && <th>操作</th>}
-        </tr></thead>
-        <tbody>{visibleRows.slice(start, start + pageSize).map((row, index) => {
-          const position = start + index;
-          return <tr key={position}>
-            <th>{position + 1}</th>
-            {(["due_on", "principal", "interest", "fees"] as const).map((field) => <td key={field}>
-              {method === "MANUAL" ? <input
-                aria-label={"第" + (position + 1) + "期" + fieldLabels[field]}
-                disabled={busy} type={field === "due_on" ? "date" : "text"}
-                inputMode={field === "due_on" ? undefined : "decimal"}
-                value={row[field]} onChange={(event) => changeRow(position, field, event.target.value)}
-              /> : field === "due_on" ? row[field] : formatMoney(row[field], detail.loan.currency)}
-            </td>)}
-            {method === "MANUAL" && <td>
-              <button className="text-button danger-text" type="button" disabled={busy}
-                onClick={() => { setRows((value) => value.filter((_, index) => index !== position)); invalidate(); }}>
-                移除此期
-              </button>
-            </td>}
-          </tr>;
-        })}</tbody>
-      </table>
-    </div>}
-    {pages > 1 && <div className="loan-pagination">
-      <button className="button button-quiet" type="button" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>上一页</button>
-      <span>{currentPage + 1} / {pages}</span>
-      <button className="button button-quiet" type="button" disabled={currentPage === pages - 1} onClick={() => setPage(currentPage + 1)}>下一页</button>
-    </div>}
-    {preview && method !== "MANUAL" && <button className="text-button" type="button" disabled={busy} onClick={() => { setRows(preview.rows); setMethod("MANUAL"); invalidate(); }}>手动调整分期</button>}
-    {preview && !preview.preview_revision && <div className="inline-error" role="alert">预览版本缺失，请重新预览。</div>}
+    {method === "MANUAL" && <section className="loan-edit-section">
+      <div className="loan-actions">
+        <button className="button button-secondary" type="button" disabled={busy} onClick={addRow}>添加一期</button>
+        <small>日期须递增，本金合计须等于待安排本金。提前结清可清空后续计划。</small>
+      </div>
+      {rows.length > 0 && <div className="table-scroll loan-table-scroll">
+        <table className="data-table loan-edit-table">
+          <caption className="sr-only">待保存的还款计划</caption>
+          <thead><tr>
+            <th>期次</th><th>还款日期</th><th>本金</th><th>利息</th><th>额外费用</th><th>操作</th>
+          </tr></thead>
+          <tbody>{rows.slice(start, start + pageSize).map((row, index) => {
+            const position = start + index;
+            return <tr key={position}>
+              <th>{position + 1}</th>
+              {(["due_on", "principal", "interest", "fees"] as const).map((field) => <td key={field}>
+                <input form={form}
+                  aria-label={"第" + (position + 1) + "期" + fieldLabels[field]}
+                  disabled={busy} type={field === "due_on" ? "date" : "text"}
+                  inputMode={field === "due_on" ? undefined : "decimal"}
+                  value={row[field]} onChange={(event) => changeRow(position, field, event.target.value)}
+                />
+              </td>)}
+              <td>
+                <button className="text-button danger-text" type="button" disabled={busy}
+                  onClick={() => { setRows((value) => value.filter((_, index) => index !== position)); invalidate(); }}>
+                  移除此期
+                </button>
+              </td>
+            </tr>;
+          })}</tbody>
+        </table>
+      </div>}
+      {pages > 1 && <div className="loan-pagination">
+        <button className="button button-quiet" type="button" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>上一页</button>
+        <span>{currentPage + 1} / {pages}</span>
+        <button className="button button-quiet" type="button" disabled={currentPage === pages - 1} onClick={() => setPage(currentPage + 1)}>下一页</button>
+      </div>}
+    </section>}
     {isAppError(mutation.error) && mutation.error.error_code === "LOAN_STALE_RECORD"
-      ? <div className="inline-error" role="alert">日期或借贷记录已变更，请重新预览。</div>
-      : <LoanEditorError error={checking.error ?? mutation.error} />}
+      ? <div className="inline-error" role="alert">日期或借贷记录已变更，请核对后重新保存。</div>
+      : <LoanEditorError error={mutation.error} />}
   </Dialog>;
 }

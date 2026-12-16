@@ -126,26 +126,45 @@ it("creates a loan in either direction from an opening balance without a fake re
   expect(invoke).toHaveBeenCalledExactlyOnceWith("create_loan", { input: expect.objectContaining({ direction: "LENT", openingOnly: true, principal: "1000.00", initialInterest: "100", startedOn: "2000-01-01" }) });
 });
 
-it("sends the selected schedule frequency and requires a new preview after editing principal", async () => {
+it("saves the selected frequency in one submission with the matching schedule revision", async () => {
   const user = userEvent.setup();
-  vi.mocked(invoke).mockResolvedValue({ principal_to_schedule: "1000.00", preserved_count: 0, preview_revision: "reviewed-plan", rows: [{ due_on: "2028-01-31", principal: "1000.00", interest: "0.00", fees: "0.00" }] });
-  wrap(<LoanScheduleEditor detail={detail} onClose={vi.fn()} onSaved={vi.fn()} />);
-  expect(screen.getByRole("button", { name: "保存计划" })).toBeDisabled();
+  const saved = vi.fn().mockResolvedValue(undefined);
+  vi.mocked(invoke).mockResolvedValueOnce({ preview_revision: "plan" }).mockResolvedValueOnce(undefined);
+  wrap(<LoanScheduleEditor detail={detail} onClose={vi.fn()} onSaved={saved} />);
+  expect(screen.queryByRole("button", { name: /预览/ })).not.toBeInTheDocument();
   await user.click(screen.getByRole("combobox", { name: "周期单位" }));
   await user.click(screen.getByRole("option", { name: "季度" }));
   fireEvent.change(screen.getByLabelText("首次还款日"), { target: { value: "2028-01-31" } });
-  await user.click(screen.getByRole("button", { name: "预览并核对" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "保存计划" })).toBeEnabled());
-  expect(invoke).toHaveBeenCalledWith("preview_loan_schedule", { input: expect.objectContaining({ frequency: "QUARTER", firstDate: "2028-01-31" }) });
-  await user.click(screen.getByRole("button", { name: "手动调整分期" }));
-  await user.click(screen.getByRole("button", { name: "预览并核对" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "保存计划" })).toBeEnabled());
-  fireEvent.change(screen.getByLabelText("第1期本金"), { target: { value: "900.00" } });
-  expect(screen.getByRole("button", { name: "保存计划" })).toBeDisabled();
-  expect(screen.getByLabelText("第1期本金")).toHaveValue("900.00");
+  await user.click(screen.getByRole("button", { name: "保存计划" }));
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(invoke).toHaveBeenCalledTimes(2);
+  const values = { frequency: "QUARTER", firstDate: "2028-01-31" };
+  expect(invoke).toHaveBeenNthCalledWith(1, "preview_loan_schedule", { input: expect.objectContaining(values) });
+  expect(invoke).toHaveBeenNthCalledWith(2, "save_loan_schedule", { input: expect.objectContaining({ ...values, expectedPreviewRevision: "plan" }) });
 });
 
-it("requires an explicit preview before replacing overdue unpaid installments", async () => {
+it("can adjust generated installments without saving, then saves the edited rows with a fresh revision", async () => {
+  const user = userEvent.setup();
+  const row = { due_on: "2028-01-31", principal: "1000.00", interest: "0.00", fees: "0.00" };
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ preview_revision: "generated", rows: [row] })
+    .mockResolvedValueOnce({ preview_revision: "edited" })
+    .mockResolvedValueOnce(undefined);
+  const saved = vi.fn().mockResolvedValue(undefined);
+  wrap(<LoanScheduleEditor detail={detail} onClose={vi.fn()} onSaved={saved} />);
+  await user.click(screen.getByRole("button", { name: "手动调整分期" }));
+  expect(await screen.findByLabelText("第1期本金")).toHaveValue("1000.00");
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(saved).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("第1期利息"), { target: { value: "100.00" } });
+  await user.click(screen.getByRole("button", { name: "保存计划" }));
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(invoke).toHaveBeenLastCalledWith("save_loan_schedule", { input: expect.objectContaining({
+    method: "MANUAL", rows: [{ ...row, interest: "100.00" }], expectedPreviewRevision: "edited",
+  }) });
+});
+
+it("requires explicit consent before replacing overdue unpaid installments", async () => {
   const user = userEvent.setup();
   const existing: LoanDetail = { ...detail, installments: [{
     id: "overdue", version_id: "version", position: 1, due_on: "2000-02-12",
@@ -168,16 +187,13 @@ it("requires an explicit preview before replacing overdue unpaid installments", 
   const saved = vi.fn().mockResolvedValue(undefined);
   wrap(<LoanScheduleEditor detail={existing} onClose={vi.fn()} onSaved={saved} />);
   const save = screen.getByRole("button", { name: "保存计划" });
-  const check = screen.getByRole("button", { name: "预览并核对" });
-  await user.click(check);
+  await user.click(save);
   const optIn = await screen.findByRole("checkbox", { name: "更正逾期未清偿期次" });
   expect(optIn).not.toBeChecked();
-  expect(save).toBeDisabled();
+  expect(invoke).not.toHaveBeenCalledWith("save_loan_schedule", expect.anything());
   await user.click(optIn);
   expect(screen.getByLabelText("第1期利息")).toHaveValue("15.00");
   fireEvent.change(screen.getByLabelText("第1期本金"), { target: { value: "1000.00" } });
-  await user.click(check);
-  expect(await screen.findByRole("status")).toHaveTextContent("替换 1 个逾期未清偿期次");
   await user.click(save);
   await waitFor(() => expect(saved).toHaveBeenCalledOnce());
   expect(invoke).toHaveBeenCalledWith("save_loan_schedule", {
@@ -199,16 +215,24 @@ const scheduled: LoanDetail = { ...detail, loan: { ...detail.loan, remaining_bal
 it.each(["1010.00", "0.00"])("fills all remaining fees when settling a balance of %s", async (balance) => {
   const user = userEvent.setup();
   const loan = { ...scheduled.loan, remaining_balance: balance };
-  wrap(<LoanPaymentEditor detail={{ ...scheduled, loan }} onClose={vi.fn()} onSaved={vi.fn()} />);
+  const saved = vi.fn().mockResolvedValue(undefined);
+  const rows = [{ installmentId: "first", amount: balance, fees: "3.00" }];
+  vi.mocked(invoke).mockResolvedValueOnce(rows).mockResolvedValueOnce(undefined);
+  wrap(<LoanPaymentEditor detail={{ ...scheduled, loan }} onClose={vi.fn()} onSaved={saved} />);
   await user.click(screen.getByRole("button", { name: "全部还清" }));
   expect(screen.getByLabelText("还款金额（CNY）")).toHaveValue(balance);
   expect(screen.getByLabelText("额外费用（CNY）")).toHaveValue("3.00");
-  expect(screen.getByRole("button", { name: "保存还款" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: /预览/ })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "保存还款" }));
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  const values = { amount: balance, fees: "3.00" };
+  expect(invoke).toHaveBeenNthCalledWith(1, "preview_loan_payment", { input: expect.objectContaining({ ...values, allocations: [] }) });
+  expect(invoke).toHaveBeenNthCalledWith(2, "save_loan_payment", { input: expect.objectContaining({ ...values, allocations: rows }) });
 });
 
 it("fills one installment with a combined amount and keeps a rejected draft", async () => {
   const user = userEvent.setup();
-  vi.mocked(invoke).mockRejectedValue({ error_code: "LOAN_PRINCIPAL_OVERPAYMENT", message_key: "error.loan_principal_overpayment" });
+  vi.mocked(invoke).mockRejectedValueOnce({ error_code: "LOAN_PRINCIPAL_OVERPAYMENT", message_key: "error.loan_principal_overpayment" }).mockResolvedValueOnce(undefined);
   const saved = vi.fn();
   wrap(<LoanPaymentEditor detail={scheduled} onClose={vi.fn()} onSaved={saved} />);
   const save = screen.getByRole("button", { name: "保存还款" });
@@ -223,7 +247,13 @@ it("fills one installment with a combined amount and keeps a rejected draft", as
   expect(screen.getByLabelText("还款金额（CNY）")).toHaveValue("1010.00");
   expect(saved).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText("发生日期"), { target: { value: "2000-02-02" } });
-  expect(save).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("还款金额（CNY）"), { target: { value: "900" } });
+  await user.click(save);
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(invoke).toHaveBeenLastCalledWith("save_loan_payment", { input: expect.objectContaining({
+    occurredOn: "2000-02-02", amount: "900", allocations: [{ installmentId: "first", amount: "900", fees: "3.00" }],
+  }) });
 });
 
 it("omits settled future installments from manual edits and ignores a hidden calculator rate", async () => {
@@ -244,9 +274,9 @@ it("omits settled future installments from manual edits and ignores a hidden cal
   await user.click(screen.getByRole("option", { name: "手动逐期指定" }));
   expect(screen.getByLabelText("第1期本金")).toHaveValue("750.00");
   expect(screen.queryByLabelText("第2期本金")).not.toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "预览并核对" }));
-  await waitFor(() => expect(invoke).toHaveBeenCalledWith("preview_loan_schedule", { input: expect.objectContaining({
-    method: "MANUAL", periodRatePercent: "0", rows: [{ due_on: "2099-12-02", principal: "750.00", interest: "0.00", fees: "0.00" }],
+  await user.click(screen.getByRole("button", { name: "保存计划" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("save_loan_schedule", { input: expect.objectContaining({
+    method: "MANUAL", periodRatePercent: "0", expectedPreviewRevision: "reviewed-plan", rows: [{ due_on: "2099-12-02", principal: "750.00", interest: "0.00", fees: "0.00" }],
   }) }));
 });
 
@@ -420,22 +450,57 @@ it("requires a fresh revision after an ordinary schedule changes without discard
     .mockResolvedValueOnce(undefined);
   const saved = vi.fn().mockResolvedValue(undefined);
   wrap(<LoanScheduleEditor detail={detail} onClose={vi.fn()} onSaved={saved} />);
-  const check = screen.getByRole("button", { name: "预览并核对" });
   const save = screen.getByRole("button", { name: "保存计划" });
   await user.type(screen.getByLabelText("变更说明（可选）"), "调整日期");
-  await user.click(check);
-  await waitFor(() => expect(save).toBeEnabled());
   await user.click(save);
-  expect(await screen.findByRole("alert")).toHaveTextContent("重新预览");
-  expect(save).toBeDisabled();
+  expect(await screen.findByRole("alert")).toHaveTextContent("日期或借贷记录已变更");
+  expect(invoke).toHaveBeenCalledTimes(2);
   expect(screen.getByLabelText("变更说明（可选）")).toHaveValue("调整日期");
-  await user.click(check);
-  await waitFor(() => expect(save).toBeEnabled());
   await user.click(save);
   await waitFor(() => expect(saved).toHaveBeenCalledOnce());
   expect(invoke).toHaveBeenLastCalledWith("save_loan_schedule", {
     input: expect.objectContaining({ expectedPreviewRevision: "new", note: "调整日期" }),
   });
+});
+
+it("stops before writing when the server omits the schedule revision", async () => {
+  const user = userEvent.setup();
+  vi.mocked(invoke).mockResolvedValue({ rows: [] });
+  const saved = vi.fn();
+  wrap(<LoanScheduleEditor detail={detail} onClose={vi.fn()} onSaved={saved} />);
+  const field = screen.getByLabelText("变更说明（可选）");
+  await user.type(field, "延长");
+  fireEvent.submit(field.closest("form")!);
+  expect(await screen.findByRole("alert")).toHaveTextContent("未获取到计划版本");
+  expect(screen.getByLabelText("变更说明（可选）")).toHaveValue("延长");
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(saved).not.toHaveBeenCalled();
+});
+
+it("holds the save lock while allocating a scheduled receipt and keeps a failed draft", async () => {
+  const user = userEvent.setup();
+  const rows = [{ installmentId: "first", amount: "152.00", fees: "0.00" }];
+  let finish!: () => void;
+  vi.mocked(invoke)
+    .mockRejectedValueOnce({ error_code: "LOAN_PRINCIPAL_OVERPAYMENT", message_key: "error.loan_principal_overpayment" })
+    .mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve(rows); }))
+    .mockResolvedValueOnce(undefined);
+  const saved = vi.fn().mockResolvedValue(undefined);
+  const loan = { ...scheduled.loan, direction: "LENT" as const };
+  wrap(<LoanPaymentEditor detail={{ ...scheduled, loan }} onClose={vi.fn()} onSaved={saved} />);
+  const field = screen.getByLabelText("回款金额（CNY）");
+  await user.type(field, "152");
+  fireEvent.submit(field.closest("form")!);
+  expect(await screen.findByRole("alert")).toHaveTextContent("超过当时的本息余额");
+  expect(field).toHaveValue("152");
+  expect(invoke).toHaveBeenCalledOnce();
+  await user.click(screen.getByRole("button", { name: "保存回款" }));
+  expect(await screen.findByRole("button", { name: "保存中…" })).toBeDisabled();
+  fireEvent.submit(field.closest("form")!);
+  finish();
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(invoke).toHaveBeenCalledTimes(3);
+  expect(invoke).toHaveBeenLastCalledWith("save_loan_payment", { input: expect.objectContaining({ allocations: rows, amount: "152" }) });
 });
 
 it("validates each amount separately and never turns a cleared allocation into an automatic payment", async () => {
@@ -451,9 +516,8 @@ it("validates each amount separately and never turns a cleared allocation into a
   for (const [label, value] of [["还款金额", "152"], ["额外费用", "3"]]) {
     fireEvent.change(screen.getByLabelText(label + "（CNY）"), { target: { value } });
   }
-  const check = screen.getByRole("button", { name: "预览分配" });
   const save = screen.getByRole("button", { name: "保存还款" });
-  await user.click(check);
+  await user.click(screen.getByRole("button", { name: "手动分配" }));
   await waitFor(() => expect(save).toBeEnabled());
   fireEvent.change(screen.getByLabelText("第1条分配本息"), { target: { value: "153" } });
   fireEvent.change(screen.getByLabelText("第1条分配额外费用"), { target: { value: "2" } });
@@ -462,7 +526,10 @@ it("validates each amount separately and never turns a cleared allocation into a
   expect(save).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "移除" }));
   expect(screen.getByRole("alert")).toHaveTextContent("分配已清空");
-  expect(check).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "全部还清" }));
+  expect(save).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("还款金额（CNY）"), { target: { value: "152" } });
+  fireEvent.change(screen.getByLabelText("发生日期"), { target: { value: "2000-02-02" } });
   expect(save).toBeDisabled();
   await user.click(save);
   expect(invoke).toHaveBeenCalledTimes(1);

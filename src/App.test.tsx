@@ -264,7 +264,7 @@ describe("planning workflows", () => {
     expect(invokeMock).not.toHaveBeenCalledWith("save_next_month_goal", expect.anything());
   });
 
-  it("previews and creates an AMORTIZED plan without frontend financial arithmetic", async () => {
+  it("creates an AMORTIZED plan with one save and no preview command", async () => {
     installHarness();
     const user = userEvent.setup();
     window.location.hash = "#/goals";
@@ -272,11 +272,10 @@ describe("planning workflows", () => {
     await user.click(await screen.findByRole("button", { name: "新建周期规则" }));
     await user.type(screen.getByLabelText("项目名称"), "云服务器");
     await user.type(screen.getByLabelText("计划金额"), "1200");
-    await user.click(screen.getByRole("button", { name: "预览并检查" }));
-
-    expect((await screen.findAllByText("¥ 100.00")).length).toBeGreaterThan(0);
-    await user.click(screen.getByRole("button", { name: "确认保存" }));
+    expect(screen.queryByRole("button", { name: /预览|确认保存/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "保存" }));
     expect(await screen.findByText(/周期规则已保存/)).toBeInTheDocument();
+    expect(invokeMock).not.toHaveBeenCalledWith("preview_plan_item", expect.anything());
     expect(invokeMock).toHaveBeenCalledWith(
       "create_plan_item",
       expect.objectContaining({
@@ -310,7 +309,7 @@ describe("planning workflows", () => {
     expect(screen.getByRole("radio", { name: /按支付月份确认/ })).toBeChecked();
   });
 
-  it("previews and saves an edited recurring rule", async () => {
+  it("saves changes to the existing recurring rule directly", async () => {
     installHarness({ plans: [examplePlan] });
     const user = userEvent.setup();
     window.location.hash = "#/goals";
@@ -321,14 +320,7 @@ describe("planning workflows", () => {
     const amount = screen.getByLabelText("计划金额");
     await user.clear(amount);
     await user.type(amount, "2400");
-    expect(screen.queryByRole("button", { name: "确认保存" })).not.toBeInTheDocument();
-    const previewButton = screen.getByRole("button", { name: "预览并检查" });
-    expect(previewButton).toBeEnabled();
-    await user.click(previewButton);
-
-    const save = await screen.findByRole("button", { name: "确认保存" });
-    expect(save).toBeEnabled();
-    await user.click(save);
+    await user.click(screen.getByRole("button", { name: "保存" }));
     expect(await screen.findByText(/周期规则已保存/)).toBeInTheDocument();
     expect(invokeMock).toHaveBeenCalledWith(
       "update_plan_item",
@@ -341,7 +333,7 @@ describe("planning workflows", () => {
     );
   });
 
-  it("explains PAYMENT mode and displays a payment-month preview before save", async () => {
+  it("explains PAYMENT mode and saves the selected period directly", async () => {
     installHarness();
     const user = userEvent.setup();
     window.location.hash = "#/goals";
@@ -353,9 +345,12 @@ describe("planning workflows", () => {
     await user.type(screen.getByLabelText("周期（月）"), "12");
     await user.click(screen.getByRole("radio", { name: /按支付月份确认/ }));
     expect(screen.getByText("只在以开始日期为锚点的支付月计入完整金额。")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "预览并检查" }));
-    expect(await screen.findByText("不会")).toBeInTheDocument();
     expect(screen.getByText("无论哪种模式，下月预算概览都按月均等价金额计算。")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByText(/周期规则已保存/)).toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith("create_plan_item", {
+      input: expect.objectContaining({ recognitionMode: "PAYMENT", periodMonths: 12 }),
+    });
   });
 
   it("keeps the detail drawer open and saves a refund expression with the default date", async () => {

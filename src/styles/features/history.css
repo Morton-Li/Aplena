@@ -420,6 +420,11 @@
   font-size: 12px;
 }
 
+.month-report-header + .month-report-navigation {
+  padding: 0 0 8px;
+  border-top: 0;
+}
+
 .month-report-detail > .history-summary {
   margin-top: 0;
 }

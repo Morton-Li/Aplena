@@ -207,7 +207,7 @@ function ProjectRanking({ analytics, hasPlanBaseline }: { analytics: MonthAnalyt
               <caption className="sr-only">项目计划与实际对照数据</caption>
               <thead><tr>
                 <th>实际排名</th>
-                <th>项目 / 类别</th>
+                <th className="ranking-project-cell" scope="col">项目 / 类别</th>
                 {hasFlowPlan && <th><button aria-pressed={tableSort === "PLANNED"} className="table-sort-button" onClick={() => setTableSort("PLANNED")} type="button">计划金额</button></th>}
                 <th><button aria-pressed={tableSort === "ACTUAL" || !hasFlowPlan} className="table-sort-button" onClick={() => setTableSort("ACTUAL")} type="button">实际金额</button></th>
                 {hasFlowPlan && <th>偏差</th>}

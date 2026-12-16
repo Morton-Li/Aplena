@@ -8,7 +8,7 @@ use chrono::Utc;
 use pfcm_domain::{
     ActualEntry, ActualEntryEffect, ActualEntryOrigin, Amount, CalendarDate, Category,
     CurrencyCode, ExchangeRate, MonthlyItem, PlanItem, ProjectionInput, RecognitionMode, Settings,
-    YearMonth, calculate_budget_projection,
+    YearMonth, calculate_budget_projection, monthly_equivalent, recognized_amount,
 };
 use rust_decimal::{Decimal, RoundingStrategy};
 use tokio::sync::RwLock;
@@ -423,9 +423,7 @@ impl FinanceService {
 
     pub async fn create_plan_item(&self, input: PlanItemInputDto) -> Result<PlanItemDto, AppError> {
         let _operation = self.operation_gate.write().await;
-        self.require_settings().await?;
-        let plan_item = parse_plan_item(input, false)?;
-        self.require_currency_rate(plan_item.currency()).await?;
+        let plan_item = self.plan_for_save(input, false, self.today()?).await?;
         let stored = self
             .current_store()
             .await
@@ -437,10 +435,9 @@ impl FinanceService {
 
     pub async fn update_plan_item(&self, input: PlanItemInputDto) -> Result<PlanItemDto, AppError> {
         let _operation = self.operation_gate.write().await;
-        self.require_settings().await?;
-        let plan_item = parse_plan_item(input, true)?;
-        self.require_currency_rate(plan_item.currency()).await?;
-        self.update_plan_and_automatic_policy_at_unlocked(&plan_item, self.today()?)
+        let today = self.today()?;
+        let plan_item = self.plan_for_save(input, true, today).await?;
+        self.update_plan_and_automatic_policy_at_unlocked(&plan_item, today)
             .await
             .map(plan_item_dto)
     }
@@ -964,25 +961,34 @@ impl FinanceService {
             .ok_or_else(|| AppError::business("SETUP_REQUIRED", "error.setup_required"))
     }
 
-    pub(crate) async fn require_currency_rate(
+    async fn plan_for_save(
         &self,
-        currency: &CurrencyCode,
-    ) -> Result<(), AppError> {
+        input: PlanItemInputDto,
+        id_required: bool,
+        today: CalendarDate,
+    ) -> Result<PlanItem, AppError> {
         let settings = self.require_settings().await?;
+        let plan = parse_plan_item(input, id_required)?;
+        let base = settings.value.base_currency();
         let mut connection = self
             .current_store()
             .await
             .acquire()
             .await
             .map_err(AppError::from)?;
-        let rate =
-            Store::get_exchange_rate_on(&mut connection, currency, settings.value.base_currency())
-                .await
-                .map_err(AppError::from)?;
-        if rate.is_none() {
-            return Err(missing_rate_error(currency));
-        }
-        Ok(())
+        let rate = Store::get_exchange_rate_on(&mut connection, plan.currency(), base)
+            .await?
+            .ok_or_else(|| missing_rate_error(plan.currency()))?;
+        // Both projections must fit before writing. A payment due next month
+        // can overflow even when its monthly equivalent fits.
+        let target = today
+            .year_month()
+            .next_month()
+            .map_err(|e| AppError::from_domain(e, None))?;
+        monthly_equivalent(&plan, target, &rate, base)
+            .and_then(|_| recognized_amount(&plan, target, &rate, base))
+            .map_err(|e| AppError::from_domain(e, Some("plannedAmount")))?;
+        Ok(plan)
     }
 
     async fn ensure_month_initialized_at_unlocked(

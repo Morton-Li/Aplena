@@ -145,8 +145,8 @@
 .loan-form label.loan-checkbox { display: flex; align-items: center; margin: 0; }
 .loan-checkbox input[type=checkbox] { min-height: 0; height: 16px; width: 16px; margin: 0; accent-color: var(--accent); }
 .loan-pagination { justify-content: center; margin-top: 12px; }
-.loan-allocation-preview { margin-top: 24px; }
-.loan-allocation-preview > .loan-actions { margin-top: 12px; gap: 16px; }
+.loan-edit-section { margin-top: 24px; }
+.loan-edit-section > .loan-actions { margin-top: 12px; gap: 16px; }
 @media (max-width: 1080px) {
   .loan-workspace { grid-template-columns: 190px minmax(0, 1fr); gap: 16px; }
   .loans-page .loan-month-card { margin: 12px 0; padding: 14px 18px; }
