@@ -189,6 +189,7 @@ async fn migration_creates_only_strict_core_tables_constraints_and_indexes() {
             (8, "loan advances".to_owned(), 1),
             (9, "exchange rate derivations".to_owned(), 1),
             (10, "loan interest".to_owned(), 1),
+            (11, "loan balances".to_owned(), 1),
         ]
     );
 
@@ -344,6 +345,10 @@ async fn current_schema_matches_the_frozen_pre_release_schema_after_public_migra
     .unwrap();
 
     sqlx::raw_sql(include_str!("../../migrations/0010_loan_interest.sql"))
+        .execute(&pre_release)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../migrations/0011_loan_balances.sql"))
         .execute(&pre_release)
         .await
         .unwrap();
@@ -546,6 +551,7 @@ async fn budget_specials_migration_preserves_schema_five_facts_and_defaults_auto
         include_str!("../../migrations/0008_loan_advances.sql"),
         include_str!("../../migrations/0009_exchange_rate_derivations.sql"),
         include_str!("../../migrations/0010_loan_interest.sql"),
+        include_str!("../../migrations/0011_loan_balances.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pool).await.unwrap();
     }
@@ -2960,6 +2966,7 @@ async fn batched_history_summaries_match_month_details_without_project_payloads(
             counterparty: "测试".into(),
             direction: "BORROWED".into(),
             principal: "500".into(),
+            initial_interest: None,
             started_on: "2022-12-01".into(),
             opening_only: false,
             note: None,

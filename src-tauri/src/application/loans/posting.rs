@@ -75,11 +75,11 @@ pub(super) async fn post_charges_on(
         };
         let monthly = MonthlyItem::manual(
             Uuid::new_v4(),
-            format!("{} · 借贷利息及费用", loan.get::<String, _>("name")),
+            format!("{} · 借贷额外费用", loan.get::<String, _>("name")),
             month,
             category,
             currency.clone(),
-            Some("本金独立统计；请从借贷详情调整实际收付。".to_owned()),
+            Some("请在借贷详情中调整。".to_owned()),
         )
         .map_err(|e| AppError::from_domain(e, None))?;
         Store::insert_monthly_item_on(connection, &monthly, now)
@@ -102,7 +102,7 @@ pub(super) async fn post_charges_on(
         ActualEntryEffect::Increase,
         charge,
         ActualEntryOrigin::User,
-        Some("借贷利息及费用；本金不计入收支。".to_owned()),
+        Some("借贷额外费用".to_owned()),
     )
     .map_err(|e| AppError::from_domain(e, None))?;
     let snapshot = ActualEntryExchangeSnapshot {

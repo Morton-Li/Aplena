@@ -256,10 +256,10 @@ export interface BudgetProjection {
   projected_expenses: string;
   recurring_expenses?: string;
   special_expenses?: string;
-  loan_interest_expenses?: string;
-  loan_interest_income?: string;
-  loan_principal_due?: string;
-  loan_principal_receivable?: string;
+  loan_fee_expenses?: string;
+  loan_fee_income?: string;
+  loan_amount_due?: string;
+  loan_amount_receivable?: string;
   projected_cash_net?: string;
   projected_savings: string;
   projected_savings_rate_percent: string | null;

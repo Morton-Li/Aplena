@@ -16,7 +16,7 @@ export function LoanMonthCard({ month, workspace = false }: { month: string; wor
   const summary = query.data;
   return <section className="report-card loan-month-card" aria-label={month + " 借贷与现金流"} data-compact={workspace && !expanded}>
     <div className="loan-section-heading">
-      <div><p className="section-label">借贷与现金流 · {month}</p><h2>本金往来独立统计</h2></div>
+      <div><p className="section-label">{month}</p><h2>借贷与现金流</h2></div>
       {workspace
         ? <button className="text-button loan-month-toggle" type="button" aria-expanded={expanded}
             aria-controls={cashId + " " + noteId} onClick={() => setExpanded(!expanded)}>
@@ -24,17 +24,17 @@ export function LoanMonthCard({ month, workspace = false }: { month: string; wor
           </button>
         : <Link className="text-button" to="/loans">查看借贷</Link>}
     </div>
-    {summary.plan_review_required_count > 0 && <p className="inline-error" role="alert">{summary.plan_review_required_count} 份合同的计划本金与剩余本金不一致。核对前暂不汇总待还与待收，实际现金流保留。</p>}
+    {summary.plan_review_required_count > 0 && <p className="inline-error" role="alert">{summary.plan_review_required_count} 份合同的计划本金与剩余本金不一致，核对前暂停汇总待还和待收。</p>}
     <div className="loan-metrics">
-      <LoanMetric label="本月计划尚待偿还" value={summary.plan_review_required_count > 0 ? null : summary.planned_borrow_total} currency={summary.currency} />
-      <LoanMetric label="本月约定尚待收回" value={summary.plan_review_required_count > 0 ? null : summary.planned_lent_total} currency={summary.currency} />
+      <LoanMetric label="本月待还" value={summary.plan_review_required_count > 0 ? null : summary.planned_borrow_total} currency={summary.currency} />
+      <LoanMetric label="本月待收" value={summary.plan_review_required_count > 0 ? null : summary.planned_lent_total} currency={summary.currency} />
       <div className="loan-cash-metrics" id={cashId}>
-        <LoanMetric label="实际本金流入" value={summary.actual_principal_in} currency={summary.currency} />
-        <LoanMetric label="实际本金流出" value={summary.actual_principal_out} currency={summary.currency} />
+        <LoanMetric label="实际本息流入" value={summary.actual_loan_in} currency={summary.currency} />
+        <LoanMetric label="实际本息流出" value={summary.actual_loan_out} currency={summary.currency} />
         <LoanMetric label="含借贷的现金净结余" value={summary.actual_cash_net} currency={summary.currency} />
       </div>
     </div>
-    <p id={noteId} className="chart-note">现金净结余按已录入收支加本金净流入计算，利息及费用只计一次。期初余额不产生现金流，现金净结余不代表账户余额。待还与待收按当前计划和已录入还款计算。</p>
+    <p id={noteId} className="chart-note">待还和待收按分期汇总。现金净结余 = 收支净额 + 本息净流入。额外费用已计入收支。</p>
   </section>;
 }
 

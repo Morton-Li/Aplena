@@ -9,7 +9,7 @@ import { LoanEditorError } from "./LoanEditorError";
 import { localToday } from "./loanEditorFields";
 
 const pageSize = 40;
-const fieldLabels = { due_on: "日期", principal: "本金", interest: "利息", fees: "费用" };
+const fieldLabels = { due_on: "日期", principal: "本金", interest: "利息", fees: "额外费用" };
 
 function unpaidInstallment(row: LoanInstallment): LoanScheduleRow {
   return { due_on: row.due_on, principal: row.remaining_principal, interest: row.remaining_interest, fees: row.remaining_fees };
@@ -103,35 +103,35 @@ export function LoanScheduleEditor({ detail, onClose, onSaved }: { detail: LoanD
         {mutation.isPending ? "保存中…" : "保存计划"}
       </button>
     </>}>
-    <p className="dialog-intro">支持日、月、季度、年。短月取月末，后续恢复原始日；不自动顺延节假日。默认保留已过去的期次，未来计划按新版本接续。</p>
+    {method !== "MANUAL" && <p className="dialog-intro">短月取月末，之后恢复原日期。节假日不顺延。</p>}
     <form id={form} className="loan-form" onSubmit={submit}><fieldset disabled={busy}>
       {correctionAvailable && <label className="loan-checkbox">
         <input type="checkbox" checked={correctPastInstallments} onChange={(event) => { setCorrectPastInstallments(event.target.checked); setPage(0); invalidate(); }} />
         更正逾期未清偿期次
       </label>}
-      {correctPastInstallments && <p className="dialog-intro">请逐期核对更正后的未付本金、利息及费用。本次替换仍有未还本金的逾期期次及待调整的未来期次，保留旧版计划和已记录的实际收付。待安排本金 {formatMoney(detail.loan.remaining_principal, detail.loan.currency)}。</p>}
+      {correctPastInstallments && <p className="dialog-intro">请核对逾期未还本金和后续分期。旧计划和收付记录会保留。待安排本金 {formatMoney(detail.loan.remaining_principal, detail.loan.currency)}。</p>}
       <div className="loan-form-grid">
         <label>周期单位<Select ariaLabel="周期单位" value={frequency} onChange={(value) => { setFrequency(value as LoanFrequency); invalidate(); }} options={Object.entries(loanFrequencyLabels).map(([value, label]) => ({ value, label }))} /></label>
         <label>每隔几个周期<input type="number" required min="1" max="10000" step="1" value={interval} onChange={(event) => { setInterval(event.target.value); invalidate(); }} /></label>
-        <label>生成方式<Select ariaLabel="生成方式" value={method} disabled={correctPastInstallments} onChange={(value) => { setMethod(value as LoanScheduleInput["method"]); invalidate(); }} options={[{ value: "EQUAL_PRINCIPAL", label: "等额本金（0 利率可用于无息分期）" }, { value: "ANNUITY", label: "等额本息" }, { value: "MANUAL", label: "手动逐期指定" }]} /></label>
+        <label>生成方式<Select ariaLabel="生成方式" value={method} disabled={correctPastInstallments} onChange={(value) => { setMethod(value as LoanScheduleInput["method"]); invalidate(); }} options={[{ value: "EQUAL_PRINCIPAL", label: "等额本金" }, { value: "ANNUITY", label: "等额本息" }, { value: "MANUAL", label: "手动逐期指定" }]} /></label>
         {method !== "MANUAL" && <>
           <label>首次还款日<input type="date" required value={first} min={detail.versions.length ? today : detail.loan.started_on} onChange={(event) => { setFirst(event.target.value); invalidate(); }} /></label>
           <label>期数<input type="number" required min="1" max="10000" step="1" value={count} onChange={(event) => { setCount(event.target.value); invalidate(); }} /></label>
-          <label>分期约定每期利率（%）<input required inputMode="decimal" pattern="[0-9]+([.][0-9]{1,8})?" value={rate} onChange={(event) => { setRate(event.target.value); invalidate(); }} /><small>对应每 {interval} {loanFrequencyLabels[frequency]}，不是年利率。按实际天数计息时使用手动计划；这里的约定利息不会被实际利息估算自动改写。</small></label>
+          <label>每期利率（%）<input required inputMode="decimal" pattern="[0-9]+([.][0-9]{1,8})?" value={rate} onChange={(event) => { setRate(event.target.value); invalidate(); }} /><small>每 {interval} {loanFrequencyLabels[frequency]}为一期，无息填 0。按天计息请手动分期。</small></label>
         </>}
       </div>
       <label>变更说明（可选）<input value={note} onChange={(event) => { setNote(event.target.value); invalidate(); }} placeholder="例如提前还款后重排、约定延期" /></label>
     </fieldset></form>
-    {preview && <div className="success-banner" role="status">本次安排本金 {formatMoney(preview.principal_to_schedule, detail.loan.currency)}。{preview.corrected_past_count > 0 ? `替换 ${preview.corrected_past_count} 个逾期未清偿期次，` : ""}保留 {preview.preserved_count} 个现有期次，生成 {preview.rows.length} 个新期次。</div>}
+    {preview && <div className="success-banner" role="status">本金 {formatMoney(preview.principal_to_schedule, detail.loan.currency)}。{preview.corrected_past_count > 0 ? `替换 ${preview.corrected_past_count} 个逾期未清偿期次，` : ""}保留 {preview.preserved_count} 期，新增 {preview.rows.length} 期。</div>}
     {method === "MANUAL" && <div className="loan-actions">
       <button className="button button-secondary" type="button" disabled={busy} onClick={addRow}>添加一期</button>
-      <small>按日期递增排列。本金合计须与本次可安排本金一致。提前结清后可清空未来未履行的计划。</small>
+      <small>日期须递增，本金合计须等于待安排本金。提前结清可清空后续计划。</small>
     </div>}
     {visibleRows.length > 0 && <div className="table-scroll loan-table-scroll">
       <table className="data-table loan-edit-table">
         <caption className="sr-only">待保存的还款计划</caption>
         <thead><tr>
-          <th>期次</th><th>还款日期</th><th>本金</th><th>利息</th><th>费用</th>{method === "MANUAL" && <th>操作</th>}
+          <th>期次</th><th>还款日期</th><th>本金</th><th>利息</th><th>额外费用</th>{method === "MANUAL" && <th>操作</th>}
         </tr></thead>
         <tbody>{visibleRows.slice(start, start + pageSize).map((row, index) => {
           const position = start + index;
@@ -160,10 +160,10 @@ export function LoanScheduleEditor({ detail, onClose, onSaved }: { detail: LoanD
       <span>{currentPage + 1} / {pages}</span>
       <button className="button button-quiet" type="button" disabled={currentPage === pages - 1} onClick={() => setPage(currentPage + 1)}>下一页</button>
     </div>}
-    {preview && method !== "MANUAL" && <button className="text-button" type="button" disabled={busy} onClick={() => { setRows(preview.rows); setMethod("MANUAL"); invalidate(); }}>在此结果上手动调整本金、利息或日期</button>}
-    {preview && !preview.preview_revision && <div className="inline-error" role="alert">预览缺少版本，请重新预览并核对。</div>}
+    {preview && method !== "MANUAL" && <button className="text-button" type="button" disabled={busy} onClick={() => { setRows(preview.rows); setMethod("MANUAL"); invalidate(); }}>手动调整分期</button>}
+    {preview && !preview.preview_revision && <div className="inline-error" role="alert">预览版本缺失，请重新预览。</div>}
     {isAppError(mutation.error) && mutation.error.error_code === "LOAN_STALE_RECORD"
-      ? <div className="inline-error" role="alert">日期或合同记录已变更，请重新预览并核对最新期次。</div>
+      ? <div className="inline-error" role="alert">日期或借贷记录已变更，请重新预览。</div>
       : <LoanEditorError error={checking.error ?? mutation.error} />}
   </Dialog>;
 }

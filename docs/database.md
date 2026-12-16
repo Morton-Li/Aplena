@@ -1,6 +1,6 @@
 # 数据库与迁移
 
-当前迁移版本为 **schema 10**，以 [`src-tauri/migrations`](../src-tauri/migrations) 的有序 SQL 为准。本文描述最新逻辑结构；产品语义见[产品与使用](product.md)，金额与事务规则见[架构与领域](architecture.md)。
+当前迁移版本为 **schema 11**，以 [`src-tauri/migrations`](../src-tauri/migrations) 的有序 SQL 为准。本文描述最新逻辑结构；产品语义见[产品与使用](product.md)，金额与事务规则见[架构与领域](architecture.md)。
 
 ## 存储协议与表索引
 
@@ -125,12 +125,12 @@ SPECIAL_PROJECT + PLANNED → 有月分配来源
 
 | 表 | 核心字段与用途 |
 |---|---|
-| `loans` | 名称、对方、`BORROWED` / `LENT`、本位币、正数初始本金、跟踪开始日、`opening_only`、归档及备注 |
+| `loans` | 名称、对方、`BORROWED` / `LENT`、本位币、起始本息 `principal_scaled`、其中已计利息 `initial_interest_scaled`、跟踪开始日、`opening_only`、归档及备注 |
 | `loan_schedule_versions` | `loan_id`、日/月/季/年 `frequency`、`interval_count`、`MANUAL` / `EQUAL_PRINCIPAL` / `ANNUITY`、文本每期利率及说明 |
-| `loan_installments` | 合同、版本、期次位置、到期日、本金/利息/费用、`superseded`；版本内位置唯一 |
-| `loan_payments` | 稳定请求 `id`、合同、实际日、本金/利息/费用、备注与更新时间 |
-| `loan_payment_allocations` | 收付、可空期次、本金/利息/费用；付款删除时级联删除分配 |
-| `loan_monthly_items` | `monthly_item_id` 主键、合同、月份；`UNIQUE(loan_id, month)`，归集利息费用 |
+| `loan_installments` | 合同、版本、期次位置、到期日、本金/利息/额外费用、`superseded`；版本内位置唯一 |
+| `loan_payments` | 稳定请求 `id`、合同、实际日、本金/利息/额外费用、合并标记 `merged_payment`、备注与更新时间 |
+| `loan_payment_allocations` | 收付、可空期次、本金/利息/额外费用；付款删除时级联删除分配 |
+| `loan_monthly_items` | `monthly_item_id` 主键、合同、月份；`UNIQUE(loan_id, month)`，归集额外费用并保留旧收付的已入账利息 |
 | `loan_actual_links` | `payment_id` 主键、唯一 `actual_entry_id`，收付与月度实际一对一 |
 | `loan_advances` | 合同、实际日期、正数追加本金、备注与审计时间 |
 | `loan_interest_rules` | 每合同可选一条计息规则：单利/复利/固定额、日/月/季/年、周期利率、固定金额和起息日；不保存派生利息 |
@@ -139,10 +139,10 @@ SPECIAL_PROJECT + PLANNED → 有月分配来源
 
 schema 8 的两张视图统一读取本金：
 
-- `loan_principal_movements`：初始本金、正追加、负归还，期初余额标记 `is_cash = 0`。
+- `loan_principal_movements`：起始本息、正追加、负归还的本金部分，期初余额标记 `is_cash = 0`。
 - `loan_daily_principal_balances`：按合同、发生日累加本金。还款以及追加编辑/删除若造成任一日终余额为负则拒绝。
 
-余额、逾期、结清及计划核对状态都派生计算，不以手工字段保存。
+schema 11 将已有借贷的 `initial_interest_scaled` 和已有收付的 `merged_payment` 默认设为 0，保留原有月度实际与关联。新收付标记为 1，本息合计进入借贷现金流，只有额外费用生成月度实际。余额、逾期、结清及计划核对状态由记录推算。
 
 ## 软件更新偏好
 
@@ -164,8 +164,9 @@ schema 8 的两张视图统一读取本金：
 | [`0008_loan_advances.sql`](../src-tauri/migrations/0008_loan_advances.sql) | 追加本金、统一本金视图、日终余额保护 |
 | [`0009_exchange_rate_derivations.sql`](../src-tauri/migrations/0009_exchange_rate_derivations.sql) | 汇率与实际快照的折算来源/日期 |
 | [`0010_loan_interest.sql`](../src-tauri/migrations/0010_loan_interest.sql) | 可选借贷计息规则；原合同默认关闭 |
+| [`0011_loan_balances.sql`](../src-tauri/migrations/0011_loan_balances.sql) | 起始余额中的已计利息与收付合并标记 |
 
-新库顺序运行 1–10；已有正式库顺序追加未运行迁移，SQLx 校验已运行迁移的校验和。已发布 SQL 不可改写，只能追加新迁移。
+新库顺序运行 1–11；已有正式库顺序追加未运行迁移，SQLx 校验已运行迁移的校验和。已发布 SQL 不可改写，只能追加新迁移。
 
 [`database.rs`](../src-tauri/src/infrastructure/database.rs) 在运行迁移前读取成功版本最大值：高于当前支持版本时返回 `FutureSchema`。旧预发布六步链与正式基线不是同一条链，当前不能只凭版本号判定兼容；它会因已有迁移校验和不匹配被拒绝。禁止手改 `_sqlx_migrations` 来绕过检查。
 

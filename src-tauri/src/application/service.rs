@@ -829,11 +829,11 @@ impl FinanceService {
             ));
         }
         let loan_expense: Amount = loans
-            .planned_borrow_charges
+            .planned_borrow_fees
             .parse()
             .map_err(|e| AppError::from_domain(e, None))?;
         let loan_income: Amount = loans
-            .planned_lent_charges
+            .planned_lent_fees
             .parse()
             .map_err(|e| AppError::from_domain(e, None))?;
         let result = result
@@ -841,8 +841,8 @@ impl FinanceService {
             .map_err(|e| AppError::from_domain(e, None))?;
         let projected_cash_net = projected_cash_net(
             result.projected_savings(),
-            &loans.planned_borrow_principal,
-            &loans.planned_lent_principal,
+            &loans.planned_borrow_amount,
+            &loans.planned_lent_amount,
         )?;
         Ok(BudgetProjectionDto {
             target_month: target_month.to_string(),
@@ -856,10 +856,10 @@ impl FinanceService {
             projected_expenses: result.projected_expenses().decimal_string(),
             recurring_expenses: recurring_expenses.decimal_string(),
             special_expenses: special_expenses.decimal_string(),
-            loan_interest_expenses: loan_expense.decimal_string(),
-            loan_interest_income: loan_income.decimal_string(),
-            loan_principal_due: loans.planned_borrow_principal,
-            loan_principal_receivable: loans.planned_lent_principal,
+            loan_fee_expenses: loan_expense.decimal_string(),
+            loan_fee_income: loan_income.decimal_string(),
+            loan_amount_due: loans.planned_borrow_amount,
+            loan_amount_receivable: loans.planned_lent_amount,
             projected_cash_net,
             projected_savings: result.projected_savings().decimal_string(),
             projected_savings_rate_percent: result

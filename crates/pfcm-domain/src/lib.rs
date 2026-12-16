@@ -25,7 +25,7 @@ pub use error::DomainError;
 pub use loan::{LoanFrequency, LoanScheduleMethod, LoanScheduleRow, generate_loan_schedule};
 pub use loan_interest::{
     LoanInterestAccrual, LoanInterestMode, LoanInterestMovement, LoanInterestRule,
-    accrue_loan_interest,
+    accrue_loan_interest, accrue_loan_interest_checked,
 };
 pub use monthly_item::MonthlyItem;
 pub use plan_item::PlanItem;

@@ -80,14 +80,6 @@ pub async fn delete_loan_advance(
     service.delete_loan_advance(input).await
 }
 #[tauri::command]
-pub async fn preview_loan_interest(
-    service: State<'_, FinanceService>,
-    input: LoanInterestPreviewInput,
-) -> Result<LoanInterestPreview, AppError> {
-    service.preview_loan_interest(input).await
-}
-
-#[tauri::command]
 pub async fn get_loan_month_summary(
     service: State<'_, FinanceService>,
     month: String,

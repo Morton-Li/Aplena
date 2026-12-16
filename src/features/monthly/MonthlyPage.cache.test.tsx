@@ -31,9 +31,9 @@ describe("monthly writes refresh loan cash balances immediately", () => {
       note: null, detail_group: null, created_at: "", updated_at: "",
     };
     const summary: LoanMonthSummary = {
-      month, currency: "CNY", has_loans: true, actual_principal_in: "0.00", actual_principal_out: "0.00",
-      plan_review_required_count: 0, actual_cash_net: "-100.00", planned_borrow_principal: "0.00", planned_borrow_charges: "0.00",
-      planned_borrow_total: "0.00", planned_lent_principal: "0.00", planned_lent_charges: "0.00", planned_lent_total: "0.00",
+      month, currency: "CNY", has_loans: true, actual_loan_in: "0.00", actual_loan_out: "0.00",
+      plan_review_required_count: 0, actual_cash_net: "-100.00", planned_borrow_amount: "0.00", planned_borrow_fees: "0.00",
+      planned_borrow_total: "0.00", planned_lent_amount: "0.00", planned_lent_fees: "0.00", planned_lent_total: "0.00",
     };
     let written = false;
     vi.mocked(invoke).mockImplementation(async (command) => {
