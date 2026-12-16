@@ -1,5 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="118" fill="#1b2d4b"/>
-  <circle cx="256" cy="256" r="168" fill="none" stroke="#718db2" stroke-width="24"/>
-  <text x="256" y="346" fill="#cfdae7" font-family="Arial, sans-serif" font-size="250" font-weight="600" text-anchor="middle">$</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 112 112" aria-label="Aplena">
+  <rect x="2" y="2" width="108" height="108" rx="25" fill="#1b2d4b"/>
+  <g transform="translate(8 8) scale(0.375)">
+    <path fill="#72d5f8" d="M90 141.8H120C138 141.8 144 140 158 140L166 134L201 141L215 163C217.3 168.3 218.5 173 219.6 177.5L232 226C193 194.5 179.5 180.8 155.5 180.8H74Z"/>
+    <path fill="#f8fafc" d="M31.5 226C25.2 226 22.7 221.9 25 216.5L101 39.5Q105 30 115.5 30H148Q158 30 162 39.5L215 163C203.8 146.8 185 140 158 140L132 77L72 221Q69.9 226 64.5 226Z"/>
+  </g>
 </svg>
