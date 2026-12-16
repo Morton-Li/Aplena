@@ -55,7 +55,7 @@ export function LoansPage() {
   const saved = async (created?: Loan) => {
     const target = created ?? (editor && ("detail" in editor ? editor.detail.loan : editor.loan));
     setEditor(null);
-    setFeedback("借贷记录已保存，余额和月度统计已同步更新。");
+    setFeedback("已保存。");
     await refresh(target?.id);
     if (created) {
       setDirection(created.direction);
@@ -82,7 +82,7 @@ export function LoansPage() {
     },
     onSuccess: async (_, { kind, loan }) => {
       setDeletion(null);
-      setFeedback(kind === "advance" ? "追加记录已删除，本金余额与现金流已更新。" : "实际收付已删除，本金余额和关联月度收支已同步更新。");
+      setFeedback(kind === "advance" ? "已删除追加记录。" : "已删除收付记录。");
       await refresh(loan.id);
     },
   });
@@ -90,7 +90,7 @@ export function LoansPage() {
   const loan = loanDetail?.loan;
   const ready = Boolean(settings.data && startup.data);
   return <div className="loans-page">
-    <header className="page-header compact-header"><div><p className="eyebrow">贷款与借款跟踪</p><h1>借贷</h1><p>安排还款日期，核对每笔实还与回款；本金往来独立统计，利息及费用计入月度收支。</p></div><button className="button button-primary" disabled={!ready} onClick={() => setEditor({ kind: "loan" })} type="button">新建借贷</button></header>
+    <header className="page-header compact-header"><div><h1>借贷</h1></div><button className="button button-primary" disabled={!ready} onClick={() => setEditor({ kind: "loan" })} type="button">新建借贷</button></header>
     {feedback && <div className="success-banner" role="status">{feedback}</div>}
     {(list.isError || settings.isError || startup.isError) && <div className="inline-error" role="alert">{describeError(list.error ?? settings.error ?? startup.error)}<button className="text-button" onClick={() => void Promise.all([list.refetch(), settings.refetch(), startup.refetch()])} type="button">重试</button></div>}
     {startup.data && <LoanMonthCard month={startup.data.current_month} workspace />}
@@ -103,9 +103,9 @@ export function LoansPage() {
     {missing && <div className="inline-error" role="alert">找不到指定的借贷记录。<button className="text-button" type="button" onClick={() => setParams({}, { replace: true })}>返回列表</button></div>}
     {list.isSuccess && filtered.length === 0 && !missing && (search || activeStatus === "ARCHIVED"
       ? <EmptyState title="没有匹配的借贷" description="请调整搜索内容或借贷状态。" action={<button className="button button-secondary" type="button" onClick={() => filter("ALL", "")}>清除筛选</button>} />
-      : <EmptyState title={activeDirection === "BORROWED" ? "记录一笔需要偿还的借款" : "记录一笔借给他人的款项"} description="可从借款发生日完整记录，也可从已有剩余本金开始跟踪。" action={<button className="button button-secondary" disabled={!ready} type="button" onClick={() => setEditor({ kind: "loan" })}>新建借贷</button>} />)}
+      : <EmptyState title={activeDirection === "BORROWED" ? "记录一笔需要偿还的借款" : "记录一笔借给他人的款项"} description="从借款日或现有余额开始记录。" action={<button className="button button-secondary" disabled={!ready} type="button" onClick={() => setEditor({ kind: "loan" })}>新建借贷</button>} />)}
     {filtered.length > 0 && <div className="loan-workspace">
-      <aside className="loan-list" aria-label="借贷列表">{filtered.map((item) => <button className={id === item.id ? "loan-list-item selected" : "loan-list-item"} aria-pressed={id === item.id} key={item.id} type="button" onClick={() => { setParams({ id: item.id }); }}><strong title={item.name}>{item.name}</strong><span title={item.counterparty}>{item.counterparty} · {item.plan_review_required ? "计划待核对" : item.status === "SETTLED" ? "已结清" : item.overdue_total !== "0.00" ? "有逾期" : "进行中"}</span><small>剩余本金 {formatMoney(item.remaining_principal, item.currency)}</small><small>{item.next_due_on ? "最近待还 " + item.next_due_on : "未安排后续还款"}</small></button>)}</aside>
+      <aside className="loan-list" aria-label="借贷列表">{filtered.map((item) => <button className={id === item.id ? "loan-list-item selected" : "loan-list-item"} aria-pressed={id === item.id} key={item.id} type="button" onClick={() => { setParams({ id: item.id }); }}><strong title={item.name}>{item.name}</strong><span title={item.counterparty}>{item.counterparty} · {item.plan_review_required ? "计划待核对" : item.status === "SETTLED" ? "已结清" : item.overdue_total !== "0.00" ? "有逾期" : "进行中"}</span><small>{item.direction === "BORROWED" ? "待还本息" : "待收本息"} {formatMoney(item.remaining_balance, item.currency)}</small><small>{item.next_due_on ? (item.direction === "BORROWED" ? "下次待还 " : "下次待收 ") + item.next_due_on : "未安排分期"}</small></button>)}</aside>
       <div className="loan-detail">
         {detail.isPending && id && <section className="state-card">正在读取借贷详情…</section>}
         {detail.isError && <div className="inline-error" role="alert">{describeError(detail.error)}<button className="text-button" onClick={() => void detail.refetch()} type="button">重试详情</button></div>}
@@ -135,7 +135,7 @@ export function LoansPage() {
       <button className="button button-danger" disabled={remove.isPending} onClick={() => remove.mutate(deletion)} type="button">确认删除</button>
     </>}>
       <p>{deletion.record.occurred_on}，合计 {formatMoney(deletion.kind === "advance" ? deletion.record.principal : deletion.record.total, deletion.loan.currency)}。</p>
-      <p>{deletion.kind === "advance" ? "删除会重新计算剩余本金与发生月的本金现金流。" : "删除会撤销本次还款分配并同步移除关联的月度利息及费用，剩余本金会重新计算。"}</p>
+      <p>{deletion.kind === "advance" ? "删除后将重算余额和现金流。" : "删除后将重算余额，并撤销关联的分配和收支。"}</p>
       {remove.isError && <div className="inline-error" role="alert">{describeError(remove.error)}</div>}
     </Dialog>}
   </div>;

@@ -1,4 +1,4 @@
-use pfcm_domain::{LoanFrequency, LoanInterestAccrual, LoanInterestRule, LoanScheduleRow};
+use pfcm_domain::{LoanFrequency, LoanInterestRule, LoanScheduleRow};
 use serde::{Deserialize, Serialize};
 
 use super::super::error::AppError;
@@ -11,6 +11,7 @@ pub struct LoanInput {
     pub counterparty: String,
     pub direction: String,
     pub principal: String,
+    pub initial_interest: Option<String>,
     pub started_on: String,
     pub opening_only: bool,
     pub note: Option<String>,
@@ -34,21 +35,6 @@ pub struct LoanInterestUpdate {
     pub rule: Option<LoanInterestRule>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LoanInterestPreviewInput {
-    pub loan_id: String,
-    pub as_of: String,
-    pub exclude_payment_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct LoanInterestPreview {
-    pub as_of: String,
-    #[serde(flatten)]
-    pub amounts: LoanInterestAccrual,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct LoanDto {
     pub id: String,
@@ -57,14 +43,16 @@ pub struct LoanDto {
     pub direction: String,
     pub currency: String,
     pub principal: String,
+    pub initial_interest: String,
     pub total_principal: String,
     pub started_on: String,
     pub opening_only: bool,
     pub archived: bool,
     pub note: Option<String>,
-    pub paid_principal: String,
+    pub paid_amount: String,
     pub remaining_principal: String,
-    pub remaining_charges: String,
+    pub remaining_balance: Option<String>,
+    pub remaining_fees: String,
     pub scheduled_remaining_principal: String,
     pub plan_review_required: bool,
     pub overdue_total: String,
@@ -97,8 +85,7 @@ pub struct LoanInstallmentDto {
 #[serde(rename_all = "camelCase")]
 pub struct LoanAllocation {
     pub installment_id: Option<String>,
-    pub principal: String,
-    pub interest: String,
+    pub amount: String,
     pub fees: String,
 }
 
@@ -109,8 +96,7 @@ pub struct LoanPaymentInput {
     pub loan_id: String,
     pub expected_updated_at: Option<String>,
     pub occurred_on: String,
-    pub principal: String,
-    pub interest: String,
+    pub amount: String,
     pub fees: String,
     pub note: Option<String>,
     /// Only the preview command accepts an empty list to request automatic allocation.
@@ -121,8 +107,12 @@ pub struct LoanPaymentInput {
 pub struct LoanPaymentDto {
     pub id: String,
     pub occurred_on: String,
+    pub amount: String,
+    #[serde(skip)]
     pub principal: String,
+    #[serde(skip)]
     pub interest: String,
+    pub merged_payment: bool,
     pub fees: String,
     pub total: String,
     pub note: Option<String>,
@@ -168,7 +158,6 @@ pub struct LoanDetailDto {
     pub payments: Vec<LoanPaymentDto>,
     pub advances: Vec<LoanAdvanceDto>,
     pub versions: Vec<LoanScheduleVersionDto>,
-    pub interest_summary: Option<LoanInterestPreview>,
     pub interest_error: Option<AppError>,
 }
 
@@ -212,13 +201,13 @@ pub struct LoanMonthSummary {
     pub currency: String,
     pub has_loans: bool,
     pub plan_review_required_count: i64,
-    pub actual_principal_in: String,
-    pub actual_principal_out: String,
+    pub actual_loan_in: String,
+    pub actual_loan_out: String,
     pub actual_cash_net: Option<String>,
-    pub planned_borrow_principal: String,
-    pub planned_borrow_charges: String,
+    pub planned_borrow_amount: String,
+    pub planned_borrow_fees: String,
     pub planned_borrow_total: String,
-    pub planned_lent_principal: String,
-    pub planned_lent_charges: String,
+    pub planned_lent_amount: String,
+    pub planned_lent_fees: String,
     pub planned_lent_total: String,
 }

@@ -1,6 +1,6 @@
 use pfcm_domain::{
-    Amount, CalendarDate, LoanFrequency, LoanInterestMode, LoanInterestMovement, LoanInterestRule,
-    accrue_loan_interest,
+    Amount, CalendarDate, LoanFrequency, LoanInterestAccrual, LoanInterestMode,
+    LoanInterestMovement, LoanInterestRule, accrue_loan_interest,
 };
 use rust_decimal::Decimal;
 use sqlx::{Row, SqliteConnection};
@@ -88,30 +88,119 @@ pub(super) fn interest_preview_for(
     advances: &[LoanAdvanceDto],
     payments: &[LoanPaymentDto],
     as_of: CalendarDate,
-    exclude_payment_id: Option<&str>,
-) -> Result<LoanInterestPreview, AppError> {
+) -> Result<LoanInterestAccrual, AppError> {
     let mut movements = Vec::with_capacity(advances.len() + payments.len());
     for row in advances {
         movements.push(LoanInterestMovement {
             occurred_on: date(&row.occurred_on)?,
             principal_delta: amount(&row.principal)?.scaled_i64(),
             paid_interest: Amount::zero(),
+            merged_payment: false,
         });
     }
-    for row in payments
-        .iter()
-        .filter(|row| Some(row.id.as_str()) != exclude_payment_id)
-    {
+    for row in payments {
         movements.push(LoanInterestMovement {
             occurred_on: date(&row.occurred_on)?,
             principal_delta: -amount(&row.principal)?.scaled_i64(),
             paid_interest: amount(&row.interest)?,
+            merged_payment: row.merged_payment && row.amount != "0.00",
         });
     }
-    let amounts = accrue_loan_interest(principal, rule, &movements, as_of)
-        .map_err(|_| invalid("LOAN_INTEREST_CALCULATION_FAILED"))?;
-    Ok(LoanInterestPreview {
-        as_of: as_of.to_string(),
-        amounts,
+    accrue_loan_interest(principal, rule, &movements, as_of)
+        .map_err(|_| invalid("LOAN_INTEREST_CALCULATION_FAILED"))
+}
+
+pub(super) struct ProposedPayment<'a> {
+    pub id: &'a str,
+    pub principal: i64,
+    pub interest: i64,
+    pub draws_interest: bool,
+}
+
+/// Check only unscheduled amounts that draw on interest. Payments allocated
+/// to agreed installment interest may precede accrual. Legacy postings keep
+/// their original credit treatment.
+pub(super) async fn validate_interest_coverage_on(
+    connection: &mut SqliteConnection,
+    id: &str,
+    from: CalendarDate,
+    proposed: Option<ProposedPayment<'_>>,
+) -> Result<(), AppError> {
+    let excluded = proposed.as_ref().map_or("", |payment| payment.id);
+    let dates: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT p.occurred_on FROM loan_payments p
+         JOIN loan_payment_allocations a ON a.payment_id=p.id
+         WHERE p.loan_id=? AND p.id!=? AND p.occurred_on>=? AND p.merged_payment=1
+           AND a.installment_id IS NULL AND a.interest_scaled>0",
+    )
+    .bind(id)
+    .bind(excluded)
+    .bind(from.to_string())
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(db)?;
+    let mut required = dates
+        .iter()
+        .map(|v| date(v))
+        .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+    let draws_interest = proposed
+        .as_ref()
+        .is_some_and(|payment| payment.draws_interest);
+    if draws_interest {
+        required.insert(from);
+    }
+    let Some(&last) = required.last() else {
+        return Ok(());
+    };
+    let Some(rule) = interest_rule_on(connection, id).await? else {
+        return if draws_interest {
+            Err(invalid("LOAN_PRINCIPAL_OVERPAYMENT"))
+        } else {
+            Ok(())
+        };
+    };
+    let opening: i64 = sqlx::query_scalar("SELECT principal_scaled FROM loans WHERE id=?")
+        .bind(id)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(db)?;
+    let rows = sqlx::query(
+        "SELECT occurred_on, principal_scaled AS delta, 0 AS interest, 0 AS merged FROM loan_advances
+         WHERE loan_id=?1 AND occurred_on<=?2
+         UNION ALL
+         SELECT occurred_on, -principal_scaled, interest_scaled, merged_payment FROM loan_payments
+         WHERE loan_id=?1 AND occurred_on<=?2 AND id!=?3 AND (principal_scaled>0 OR interest_scaled>0)",
+    ).bind(id).bind(last.to_string()).bind(excluded)
+        .fetch_all(&mut *connection).await.map_err(db)?;
+    let to_amount =
+        |value| Amount::from_scaled_i64(value).map_err(|e| AppError::from_domain(e, None));
+    let mut movements = Vec::with_capacity(rows.len() + 1);
+    for row in rows {
+        movements.push(LoanInterestMovement {
+            occurred_on: date(row.get("occurred_on"))?,
+            principal_delta: row.get("delta"),
+            paid_interest: to_amount(row.get("interest"))?,
+            merged_payment: row.get::<i64, _>("merged") != 0,
+        });
+    }
+    if let Some(payment) = proposed {
+        movements.push(LoanInterestMovement {
+            occurred_on: from,
+            principal_delta: -payment.principal,
+            paid_interest: to_amount(payment.interest)?,
+            merged_payment: true,
+        });
+    }
+    pfcm_domain::accrue_loan_interest_checked(
+        to_amount(opening)?,
+        &rule,
+        &movements,
+        last,
+        &required,
+    )
+    .map(|_| ())
+    .map_err(|error| match error {
+        pfcm_domain::DomainError::NegativeAmount => invalid("LOAN_PRINCIPAL_OVERPAYMENT"),
+        _ => invalid("LOAN_INTEREST_CALCULATION_FAILED"),
     })
 }

@@ -28,6 +28,7 @@
 
 .loan-detail-context {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 12px 24px;
   margin: 0 0 18px;
@@ -38,6 +39,8 @@
   border-radius: var(--radius-control);
   font-size: 13px;
 }
+
+.loan-detail-context .loan-actions { margin-left: auto; }
 
 .loan-detail-context strong {
   margin-left: 6px;
@@ -64,9 +67,19 @@
 .loan-activity-kind { display: inline-block; padding: 4px 8px; border-radius: 5px; white-space: nowrap; color: #5b21b6; background: #f3edff; font-size: 12px; }
 .loan-activity-advance { color: #655776; background: #f1eef5; }
 .loan-interest-settings { display: grid; gap: 16px; padding: 16px; border: 1px solid #e3d8f7; border-radius: 8px; background: #faf8ff; }
-.loan-interest-settings .chart-note,
-.loan-interest-payment .chart-note { margin: 0; }
-.loan-interest-payment { display: grid; justify-items: start; gap: 10px; }
+.loan-interest-settings .chart-note { margin: 0; }
+.loan-balance-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.loan-balance-line strong { color: var(--ink); font-variant-numeric: tabular-nums; }
+.loan-balance-line[role=status] { background: var(--accent-soft); padding: 12px; border-radius: var(--radius-control); }
 .loan-toolbar,
 .loan-direction-tabs {
   display: flex;

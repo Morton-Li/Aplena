@@ -41,12 +41,16 @@ pub(super) async fn detail_on(
             row.get("fees_scaled"),
         ];
         repaid = sum([repaid, parts[0]].into_iter())?;
+        let paid_amount = sum([parts[0], parts[1]].into_iter())?;
+        totals.paid_amount += i128::from(paid_amount);
         let allocations = allocations_by_payment
             .remove(&payment_id)
             .unwrap_or_default();
         payments.push(LoanPaymentDto {
             id: payment_id,
             occurred_on: row.get("occurred_on"),
+            amount: money(paid_amount)?,
+            merged_payment: row.get::<i64, _>("merged_payment") != 0,
             principal: money(parts[0])?,
             interest: money(parts[1])?,
             fees: money(parts[2])?,
@@ -96,35 +100,35 @@ pub(super) async fn detail_on(
     })
     .collect();
     let interest = interest_rule_on(connection, id).await?;
-    let (interest_summary, interest_error) = match &interest {
-        Some(rule) => match interest_preview_for(
-            Amount::from_scaled_i64(principal)
-                .map_err(|error| AppError::from_domain(error, None))?,
-            rule,
-            &advances,
-            &payments,
-            today,
-            None,
-        ) {
-            Ok(summary) => (Some(summary), None),
-            Err(error) => (None, Some(error)),
-        },
-        None => (None, None),
-    };
-    let interest_settled = interest_error.is_none()
-        && interest_summary
-            .as_ref()
-            .is_none_or(|summary| summary.amounts.remaining_interest == Amount::zero());
+    let accrued = interest
+        .as_ref()
+        .map(|rule| {
+            interest_preview_for(
+                Amount::from_scaled_i64(principal)
+                    .map_err(|error| AppError::from_domain(error, None))?,
+                rule,
+                &advances,
+                &payments,
+                today,
+            )
+            .map(|summary| summary.remaining_interest.scaled_i64())
+        })
+        .transpose();
+    let interest_error = accrued.as_ref().err().cloned();
     totals.total_principal = total_principal;
     totals.repaid = repaid;
     totals.has_schedule = !versions.is_empty();
     Ok(LoanDetailDto {
-        loan: loan_dto(&loan, totals, interest, interest_settled)?,
+        loan: loan_dto(
+            &loan,
+            totals,
+            interest,
+            accrued.ok().map(Option::unwrap_or_default),
+        )?,
         installments,
         payments,
         advances,
         versions,
-        interest_summary,
         interest_error,
     })
 }
@@ -144,8 +148,11 @@ pub(super) async fn payment_allocations_for_on(
     .map(|row| {
         Ok(LoanAllocation {
             installment_id: row.get("installment_id"),
-            principal: money(row.get("principal_scaled"))?,
-            interest: money(row.get("interest_scaled"))?,
+            amount: money(sum([
+                row.get("principal_scaled"),
+                row.get("interest_scaled"),
+            ]
+            .into_iter())?)?,
             fees: money(row.get("fees_scaled"))?,
         })
     })
@@ -165,8 +172,11 @@ async fn contract_payment_allocations_on(
             .or_default()
             .push(LoanAllocation {
                 installment_id: row.get("installment_id"),
-                principal: money(row.get("principal_scaled"))?,
-                interest: money(row.get("interest_scaled"))?,
+                amount: money(sum([
+                    row.get("principal_scaled"),
+                    row.get("interest_scaled"),
+                ]
+                .into_iter())?)?,
                 fees: money(row.get("fees_scaled"))?,
             });
     }
@@ -178,7 +188,9 @@ struct LoanSummaryTotals {
     total_principal: i64,
     repaid: i64,
     scheduled_remaining_principal: i64,
-    charges: i64,
+    scheduled_interest: i64,
+    fees: i64,
+    paid_amount: i128,
     overdue: i64,
     next_due: Option<String>,
     has_schedule: bool,
@@ -191,21 +203,28 @@ impl LoanSummaryTotals {
     fn plan_review_required(&self) -> bool {
         self.has_schedule && self.scheduled_remaining_principal != self.remaining()
     }
-    fn principal_and_plan_settled(&self) -> bool {
-        self.remaining() == 0 && self.charges == 0 && !self.plan_review_required()
-    }
 }
 
 fn loan_dto(
     row: &sqlx::sqlite::SqliteRow,
     totals: LoanSummaryTotals,
     interest: Option<LoanInterestRule>,
-    interest_settled: bool,
+    accrued: Option<i64>,
 ) -> Result<LoanDto, AppError> {
-    let status = if totals.principal_and_plan_settled() && interest_settled {
+    // The schedule and the rule describe the same interest. Only the part
+    // not already covered by the schedule increases the outstanding balance.
+    let balance = accrued.map(|value| {
+        i128::from(totals.remaining()) + i128::from(totals.scheduled_interest.max(value))
+    });
+    let status = if balance == Some(0) && totals.fees == 0 && !totals.plan_review_required() {
         "SETTLED"
     } else {
         "ACTIVE"
+    };
+    let formatted = |cents: i128| {
+        pfcm_domain::SignedAmount::from_scaled_i128(cents)
+            .map(|a| a.decimal_string())
+            .map_err(|e| AppError::from_domain(e, None))
     };
     Ok(LoanDto {
         id: row.get("id"),
@@ -214,14 +233,16 @@ fn loan_dto(
         direction: row.get("direction"),
         currency: row.get("currency_code"),
         principal: money(row.get("principal_scaled"))?,
+        initial_interest: money(row.get("initial_interest_scaled"))?,
         total_principal: money(totals.total_principal)?,
         started_on: row.get("started_on"),
         opening_only: row.get::<i64, _>("opening_only") != 0,
         archived: row.get::<i64, _>("archived") != 0,
         note: row.get("note"),
-        paid_principal: money(totals.repaid)?,
+        paid_amount: formatted(totals.paid_amount)?,
         remaining_principal: money(totals.remaining())?,
-        remaining_charges: money(totals.charges)?,
+        remaining_balance: balance.map(formatted).transpose()?,
+        remaining_fees: money(totals.fees)?,
         scheduled_remaining_principal: money(totals.scheduled_remaining_principal)?,
         plan_review_required: totals.plan_review_required(),
         overdue_total: money(totals.overdue)?,
@@ -239,7 +260,7 @@ struct LoanSummaryState {
 }
 
 /// Fixed query count: no detail DTOs, allocation histories, or per-contract reads.
-/// Interest is only evaluated when it can affect the visible settlement status.
+/// The list and the detail both include interest in the outstanding balance.
 pub(super) async fn list_on(
     connection: &mut SqliteConnection,
     today: CalendarDate,
@@ -292,7 +313,8 @@ pub(super) async fn list_on(
         let total = sum([principal, interest, fees].into_iter())?;
         totals.scheduled_remaining_principal =
             sum([totals.scheduled_remaining_principal, principal].into_iter())?;
-        totals.charges = sum([totals.charges, interest, fees].into_iter())?;
+        totals.scheduled_interest = sum([totals.scheduled_interest, interest].into_iter())?;
+        totals.fees = sum([totals.fees, fees].into_iter())?;
         let due: String = row.get("due_on");
         if total > 0 {
             if due < today_text {
@@ -318,11 +340,12 @@ pub(super) async fn list_on(
                 occurred_on: date(row.get("occurred_on"))?,
                 principal_delta: principal,
                 paid_interest: Amount::zero(),
+                merged_payment: false,
             });
         }
     }
     let payments = sqlx::query(
-        "SELECT loan_id,occurred_on,principal_scaled,interest_scaled FROM loan_payments",
+        "SELECT loan_id,occurred_on,principal_scaled,interest_scaled,merged_payment FROM loan_payments",
     )
     .fetch_all(&mut *connection)
     .await
@@ -333,11 +356,15 @@ pub(super) async fn list_on(
             .ok_or_else(|| invalid("NOT_FOUND"))?;
         let principal: i64 = row.get("principal_scaled");
         state.totals.repaid = sum([state.totals.repaid, principal].into_iter())?;
+        let interest: i64 = row.get("interest_scaled");
+        state.totals.paid_amount += i128::from(principal) + i128::from(interest);
         if state.interest.is_some() {
             state.movements.push(LoanInterestMovement {
                 occurred_on: date(row.get("occurred_on"))?,
                 principal_delta: -principal,
-                paid_interest: Amount::from_scaled_i64(row.get("interest_scaled"))
+                merged_payment: row.get::<i64, _>("merged_payment") != 0
+                    && (principal > 0 || interest > 0),
+                paid_interest: Amount::from_scaled_i64(interest)
                     .map_err(|e| AppError::from_domain(e, None))?,
             });
         }
@@ -347,11 +374,7 @@ pub(super) async fn list_on(
         let state = states
             .remove(row.get::<&str, _>("id"))
             .ok_or_else(|| invalid("NOT_FOUND"))?;
-        let interest_settled = match state
-            .interest
-            .as_ref()
-            .filter(|_| state.totals.principal_and_plan_settled())
-        {
+        let accrued = match state.interest.as_ref() {
             Some(rule) => accrue_loan_interest(
                 Amount::from_scaled_i64(row.get("principal_scaled"))
                     .map_err(|e| AppError::from_domain(e, None))?,
@@ -359,15 +382,11 @@ pub(super) async fn list_on(
                 &state.movements,
                 today,
             )
-            .is_ok_and(|summary| summary.remaining_interest == Amount::zero()),
-            None => true,
+            .ok()
+            .map(|summary| summary.remaining_interest.scaled_i64()),
+            None => Some(0),
         };
-        result.push(loan_dto(
-            &row,
-            state.totals,
-            state.interest,
-            interest_settled,
-        )?);
+        result.push(loan_dto(&row, state.totals, state.interest, accrued)?);
     }
     Ok(result)
 }
@@ -380,7 +399,8 @@ async fn installments_on(
     let mut installments = Vec::new();
     let rows = sqlx::query("SELECT i.*,COALESCE(SUM(a.principal_scaled),0) AS paid_principal,COALESCE(SUM(a.interest_scaled),0) AS paid_interest,COALESCE(SUM(a.fees_scaled),0) AS paid_fees FROM loan_installments i LEFT JOIN loan_payment_allocations a ON a.installment_id=i.id WHERE i.loan_id=? GROUP BY i.id ORDER BY i.due_on,i.position,i.id").bind(id).fetch_all(&mut *connection).await.map_err(db)?;
     let mut overdue = 0;
-    let mut charges = 0;
+    let mut scheduled_interest = 0;
+    let mut fees = 0;
     let mut scheduled_remaining_principal = 0;
     let mut next_due: Option<String> = None;
     for row in rows {
@@ -416,7 +436,8 @@ async fn installments_on(
         if !superseded {
             scheduled_remaining_principal =
                 sum([scheduled_remaining_principal, remaining[0]].into_iter())?;
-            charges = sum([charges, remaining[1], remaining[2]].into_iter())?;
+            scheduled_interest = sum([scheduled_interest, remaining[1]].into_iter())?;
+            fees = sum([fees, remaining[2]].into_iter())?;
             if total > 0 && due < today.to_string() {
                 overdue = sum([overdue, total].into_iter())?;
             }
@@ -447,7 +468,8 @@ async fn installments_on(
         installments,
         LoanSummaryTotals {
             scheduled_remaining_principal,
-            charges,
+            scheduled_interest,
+            fees,
             overdue,
             next_due,
             ..Default::default()

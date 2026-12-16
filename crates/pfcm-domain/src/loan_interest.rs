@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,8 @@ pub struct LoanInterestMovement {
     /// Positive for advances, negative for principal repayments, in cents.
     pub principal_delta: i64,
     pub paid_interest: Amount,
+    /// Rebase interest on the combined outstanding balance after this payment.
+    pub merged_payment: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -54,17 +56,30 @@ pub struct LoanInterestAccrual {
 
 /// Accrues over [started_on, as_of). Movements apply before accrual on their date.
 /// Calendar periods keep the original anchor; partial periods use actual days.
-/// Compound interest capitalizes unpaid interest only at completed boundaries.
-/// Decimal precision is retained until a payoff at the payable cent or final rounding.
+/// A merged payment rolls unpaid interest into the balance at the payable cent.
+/// Compound interest also capitalizes at completed period boundaries.
 pub fn accrue_loan_interest(
     principal: Amount,
     rule: &LoanInterestRule,
     movements: &[LoanInterestMovement],
     as_of: CalendarDate,
 ) -> Result<LoanInterestAccrual, DomainError> {
+    accrue_loan_interest_checked(principal, rule, movements, as_of, &BTreeSet::new())
+}
+
+/// On the specified dates an unscheduled payment draws on accrued interest.
+/// Check each such balance during the same replay, including later payoffs
+/// affected by a backdated change. Contractual prepayments can still be credits.
+pub fn accrue_loan_interest_checked(
+    principal: Amount,
+    rule: &LoanInterestRule,
+    movements: &[LoanInterestMovement],
+    as_of: CalendarDate,
+    require_earned: &BTreeSet<CalendarDate>,
+) -> Result<LoanInterestAccrual, DomainError> {
     rule.validate()?;
     let overflow = || DomainError::ArithmeticOverflow;
-    let mut dated = BTreeMap::<CalendarDate, (i64, Decimal)>::new();
+    let mut dated = BTreeMap::<CalendarDate, (i64, Decimal, bool)>::new();
     for movement in movements.iter().filter(|row| row.occurred_on <= as_of) {
         let entry = dated.entry(movement.occurred_on).or_default();
         entry.0 = entry
@@ -75,6 +90,7 @@ pub fn accrue_loan_interest(
             .1
             .checked_add(movement.paid_interest.as_decimal())
             .ok_or_else(overflow)?;
+        entry.2 |= movement.merged_payment;
     }
     let mut events = dated.into_iter().peekable();
     let mut balance = principal.scaled_i64();
@@ -90,7 +106,7 @@ pub fn accrue_loan_interest(
 
     loop {
         while events.peek().is_some_and(|(date, _)| *date <= cursor) {
-            let (_, (delta, payment)) = events.next().expect("peeked event");
+            let (occurred_on, (delta, payment, merged)) = events.next().expect("peeked event");
             balance = balance.checked_add(delta).ok_or_else(overflow)?;
             if balance < 0 {
                 return Err(DomainError::NegativeAmount);
@@ -102,23 +118,28 @@ pub fn accrue_loan_interest(
             pending = pending
                 .checked_sub(payment - capital_payment)
                 .ok_or_else(overflow)?;
-            // Settle at the payable cent, even partway through a period. Replay
-            // the decision on each calculation so a later correction can reopen
-            // the balance. Never waive a whole cent of unpaid interest or credit.
-            if rule.mode == LoanInterestMode::Compound
+            // Legacy compound payments clear a fractional residue only at payoff.
+            // Merged payments rebase once per day, including any partial period,
+            // without moving the original calendar boundary.
+            let check_payoff = rule.mode == LoanInterestMode::Compound
                 && balance == 0
-                && (delta < 0 || payment > Decimal::ZERO)
-            {
+                && (delta < 0 || payment > Decimal::ZERO);
+            if merged || check_payoff {
                 let days = Decimal::from(period_start.days_until(boundary)?);
                 let earned = period_numerator
                     .checked_div(days)
                     .and_then(|partial| accrued.checked_add(partial))
                     .ok_or_else(overflow)?;
-                if Amount::from_decimal(earned)?.as_decimal() == paid {
-                    accrued = paid;
+                let payable = Amount::from_decimal(earned)?.as_decimal();
+                if paid > payable && require_earned.contains(&occurred_on) {
+                    return Err(DomainError::NegativeAmount);
+                }
+                if merged || payable == paid {
+                    accrued = payable;
                     period_numerator = Decimal::ZERO;
-                    capitalized = Decimal::ZERO;
-                    pending = Decimal::ZERO;
+                    let unpaid = payable.checked_sub(paid).ok_or_else(overflow)?;
+                    capitalized = unpaid.max(Decimal::ZERO);
+                    pending = unpaid.min(Decimal::ZERO);
                 }
             }
         }
@@ -130,14 +151,10 @@ pub fn accrue_loan_interest(
         let days = Decimal::from(cursor.days_until(next)?);
         let period_days = Decimal::from(period_start.days_until(boundary)?);
         let base = Decimal::new(balance, 2)
-            .checked_add(if rule.mode == LoanInterestMode::Compound {
-                capitalized
-            } else {
-                Decimal::ZERO
-            })
+            .checked_add(capitalized)
             .ok_or_else(overflow)?;
         let full_period = if rule.mode == LoanInterestMode::Fixed {
-            if balance > 0 {
+            if base > Decimal::ZERO {
                 rule.fixed_amount.as_decimal()
             } else {
                 Decimal::ZERO
@@ -147,8 +164,8 @@ pub fn accrue_loan_interest(
                 .and_then(|value| value.checked_div(Decimal::ONE_HUNDRED))
                 .ok_or_else(overflow)?
         };
-        // Sum principal-day contributions before division so splitting a period
-        // at payment dates cannot move a half-cent across the rounding boundary.
+        // Keep balance-day contributions exact between merged payments, even
+        // when an advance or a legacy payment splits a period.
         period_numerator = full_period
             .checked_mul(days)
             .and_then(|value| period_numerator.checked_add(value))
@@ -214,6 +231,13 @@ mod tests {
             occurred_on: date.parse().unwrap(),
             principal_delta,
             paid_interest: paid.parse().unwrap(),
+            merged_payment: false,
+        }
+    }
+    fn repayment(date: &str, principal_delta: i64, paid: &str) -> LoanInterestMovement {
+        LoanInterestMovement {
+            merged_payment: true,
+            ..movement(date, principal_delta, paid)
         }
     }
     fn calculate(
@@ -292,6 +316,95 @@ mod tests {
         assert_eq!(result.accrued_interest.to_string(), "10.00");
         assert_eq!(result.remaining_interest.to_string(), "5.00");
         assert_eq!(result.paid_interest.to_string(), "5.00");
+    }
+
+    #[test]
+    fn merged_payment_rebases_simple_interest_on_the_remaining_balance() {
+        let mut rate = rule(LoanInterestMode::Simple, LoanFrequency::Month, "2028-04-01");
+        rate.rate_percent = "2".parse().unwrap();
+        let estimate = |movements: &[LoanInterestMovement], end: &str| {
+            accrue_loan_interest(
+                "5000".parse().unwrap(),
+                &rate,
+                movements,
+                end.parse().unwrap(),
+            )
+            .unwrap()
+        };
+        let partial = [repayment("2028-05-01", -100_000, "0")];
+        // 5000 + 100 - 1000 = 4100; every subsequent simple period earns 82.
+        for (date, expected) in [
+            ("2028-05-01", "100.00"),
+            ("2028-06-01", "182.00"),
+            ("2028-07-01", "264.00"),
+        ] {
+            assert_eq!(
+                estimate(&partial, date).accrued_interest.to_string(),
+                expected
+            );
+        }
+        let split = [repayment("2028-05-01", -90_000, "100")];
+        assert_eq!(
+            estimate(&split, "2028-06-01").accrued_interest.to_string(),
+            "182.00"
+        );
+        let closed = [repayment("2028-05-01", -500_000, "100")];
+        assert_eq!(
+            estimate(&closed, "2029-01-01").remaining_interest,
+            Amount::zero()
+        );
+        let credit = [repayment("2028-05-01", -500_000, "100.01")];
+        assert_eq!(
+            estimate(&credit, "2029-01-01")
+                .overpaid_interest
+                .to_string(),
+            "0.01"
+        );
+    }
+
+    #[test]
+    fn merged_payments_round_once_per_date_and_keep_the_period_anchor() {
+        let rate = rule(LoanInterestMode::Simple, LoanFrequency::Month, "2028-04-01");
+        let rows = [
+            repayment("2028-04-21", -20_000, "0"),
+            repayment("2028-04-11", -5_000, "0"),
+            repayment("2028-04-11", -5_000, "0"),
+        ];
+        // Three ten-day segments, with balances of 1000, 903.33 and 706.34.
+        for (date, expected) in [
+            ("2028-04-11", "3.33"),
+            ("2028-04-21", "6.34"),
+            ("2028-05-01", "8.69"),
+        ] {
+            assert_eq!(
+                calculate(&rate, &rows, date).accrued_interest.to_string(),
+                expected
+            );
+        }
+        let rate = LoanInterestRule {
+            mode: LoanInterestMode::Compound,
+            ..rate
+        };
+        let rows = [repayment("2028-04-16", -20_000, "0")];
+        // April earns 5 + 4.025. The next full month compounds on 809.025.
+        assert_eq!(
+            calculate(&rate, &rows, "2028-06-01")
+                .accrued_interest
+                .to_string(),
+            "17.12"
+        );
+    }
+
+    #[test]
+    fn fixed_interest_follows_the_merged_balance_until_payoff() {
+        let rate = rule(LoanInterestMode::Fixed, LoanFrequency::Month, "2028-04-01");
+        let rows = [
+            repayment("2028-04-16", -100_000, "0"),
+            repayment("2028-05-01", 0, "10"),
+        ];
+        let result = calculate(&rate, &rows, "2028-06-01");
+        assert_eq!(result.accrued_interest.to_string(), "10.00");
+        assert_eq!(result.remaining_interest, Amount::zero());
     }
 
     #[test]

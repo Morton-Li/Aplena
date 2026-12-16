@@ -1,15 +1,15 @@
 import type { LoanAllocation } from "../../shared/api/loans";
 import { formatCents, parseCents } from "../../shared/formatting/amounts";
 
-export const allocationFields = ["principal", "interest", "fees"] as const;
-export const allocationLabels = { principal: "本金", interest: "利息", fees: "费用" };
+export const allocationFields = ["amount", "fees"] as const;
+export const allocationLabels = { amount: "本息", fees: "额外费用" };
 
 export function validateAllocations(
   rows: LoanAllocation[],
   expected: Pick<LoanAllocation, typeof allocationFields[number]>,
 ): string | null {
   if (!rows.length) return "分配已清空，请添加分配或重新自动分配。";
-  const totals = { principal: 0n, interest: 0n, fees: 0n };
+  const totals = { amount: 0n, fees: 0n };
   const assigned = new Set<string | null>();
   for (const [index, row] of rows.entries()) {
     if (assigned.has(row.installmentId)) return `第${index + 1}条的分配期次重复，请合并同一期次的分配。`;
