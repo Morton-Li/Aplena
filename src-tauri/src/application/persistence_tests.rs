@@ -1673,6 +1673,42 @@ async fn plan_names_are_normalized_unique_and_currency_is_validated() {
 }
 
 #[tokio::test]
+async fn direct_plan_saves_check_converted_amounts_before_writing() {
+    let service = FinanceService::with_clock(
+        open_memory_database().await.unwrap(),
+        std::sync::Arc::new(super::clock::FixedClock("2026-11-30".parse().unwrap())),
+    )
+    .unwrap();
+    service
+        .save_settings(settings_input("CNY", false))
+        .await
+        .unwrap();
+    saved_rate(&service, "USD", "7").await;
+    let mut input = plan(
+        "年费",
+        "ESSENTIAL_EXPENSE",
+        "20000000000000000",
+        "USD",
+        12,
+        "PAYMENT",
+        "2026-12".parse().unwrap(),
+        None,
+    );
+    // The amortized share fits but the payment due in December does not.
+    let error = service.create_plan_item(input.clone()).await.unwrap_err();
+    assert_eq!(error.error_code, "AMOUNT_OUT_OF_RANGE");
+    assert!(service.list_plan_items().await.unwrap().is_empty());
+
+    input.recognition_mode = "AMORTIZED".into();
+    let saved = service.create_plan_item(input.clone()).await.unwrap();
+    input.id = Some(saved.id.clone());
+    input.period_months = 1;
+    let error = service.update_plan_item(input).await.unwrap_err();
+    assert_eq!(error.error_code, "AMOUNT_OUT_OF_RANGE");
+    assert_eq!(service.list_plan_items().await.unwrap(), vec![saved]);
+}
+
+#[tokio::test]
 async fn initialization_is_idempotent_concurrency_safe_and_requires_noncurrent_confirmation() {
     let service = test_service().await;
     let current = current_month();

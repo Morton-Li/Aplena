@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
-import type { AppError, DomainContract, Invoke } from "./domain";
+import type { AppError, Invoke } from "./domain";
 
 export interface Settings {
   base_currency: string;
@@ -83,16 +83,6 @@ export interface MonthlyItem {
   note: string | null;
   created_at: string;
   updated_at: string;
-}
-
-export interface PlanPreview {
-  effective: boolean;
-  recognized_in_target_month: boolean;
-  monthly_equivalent: string | null;
-  recognized_amount: string | null;
-  scheduled_date: string | null;
-  next_automatic_date: string | null;
-  base_currency: string;
 }
 
 export interface ActualEntryInput {
@@ -355,44 +345,6 @@ export function stopPlanItem(
 
 export function deletePlanItem(id: string, invokeCommand: Invoke = invoke): Promise<void> {
   return invokeCommand<void>("delete_plan_item", { id });
-}
-
-export function previewPlanItem(
-  contract: DomainContract,
-  settings: Settings,
-  rates: ExchangeRate[],
-  targetMonth: string,
-  { automaticFirstDate, ...planItem }: PlanItemInput & { automaticFirstDate?: string },
-  invokeCommand: Invoke = invoke,
-): Promise<PlanPreview> {
-  const rate = rates.find((candidate) => candidate.currency === planItem.currency);
-  if (!rate) {
-    return Promise.reject({
-      error_code: "MISSING_EXCHANGE_RATE",
-      field: "currency",
-      message_key: "error.missing_exchange_rate",
-      params: { currency: planItem.currency },
-    } satisfies AppError);
-  }
-  if (!contract.categories.some((category) => category.code === planItem.category)) {
-    return Promise.reject({
-      error_code: "INVALID_CATEGORY",
-      field: "category",
-      message_key: "error.invalid_category",
-    } satisfies AppError);
-  }
-  return invokeCommand<PlanPreview>("preview_plan_item", {
-    request: {
-      targetMonth,
-      planItem,
-      automaticFirstDate,
-      exchangeRate: {
-        sourceCurrency: rate.currency,
-        baseCurrency: settings.base_currency,
-        rate: rate.rate,
-      },
-    },
-  });
 }
 
 export function listMonthlyItems(

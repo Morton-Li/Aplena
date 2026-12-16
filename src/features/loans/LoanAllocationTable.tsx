@@ -44,7 +44,7 @@ export function LoanAllocationTable({
     setPage(Math.floor(rows.length / pageSize));
   };
 
-  return <section className="loan-allocation-preview">
+  return <section className="loan-edit-section">
     <h3>{title}</h3>
     {error && <div className="inline-error" role="alert">{error}</div>}
     {rows.length > 0 && <div className="table-scroll loan-table-scroll">

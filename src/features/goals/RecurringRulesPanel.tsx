@@ -17,13 +17,11 @@ import {
   getSettings,
   listExchangeRates,
   listPlanItems,
-  previewPlanItem,
   queryKeys,
   updatePlanItem,
   type ExchangeRate,
   type PlanItem,
   type PlanItemInput,
-  type PlanPreview,
   type Settings,
 } from "../../shared/api/finance";
 import { describeError } from "../../shared/formatting/errors";
@@ -311,12 +309,9 @@ function PlanEditor({
       };
   const form = useForm<PlanValues>({ resolver: zodResolver(planSchema(targetMonth, policy?.first_date)), defaultValues: defaults });
   const values = useWatch({ control: form.control });
-  const signature = JSON.stringify([targetMonth, values]);
-  const [preview, setPreview] = useState<{ signature: string; data: PlanPreview } | null>(null);
   const savedRule = useRef<PlanItem | null>(existing);
   const committedInput = useRef<string | null>(null);
   const saveGuard = useRef(false);
-  const previewGuard = useRef(false);
   const [policySaveError, setPolicySaveError] = useState<unknown>(null);
 
   const toInput = (value: PlanValues): PlanItemInput => ({
@@ -330,19 +325,6 @@ function PlanEditor({
     endDate: value.endDate || undefined,
     recognitionMode: value.recognitionMode,
     note: value.note || undefined,
-  });
-  const previewMutation = useMutation<
-    PlanPreview,
-    Error,
-    { value: PlanValues; signature: string }
-  >({
-    mutationFn: ({ value }) =>
-      previewPlanItem(contract, settings, rates, targetMonth, {
-        ...toInput(value),
-        automaticFirstDate: value.automaticEnabled ? automaticDate(value, targetMonth) : undefined,
-      }),
-    onSuccess: (data, variables) => setPreview({ signature: variables.signature, data }),
-    onSettled: () => { previewGuard.current = false; },
   });
   const saveMutation = useMutation<PlanItem, Error, PlanValues>({
     mutationFn: async (value: PlanValues) => {
@@ -365,7 +347,7 @@ function PlanEditor({
         } catch (caught) {
           setPolicySaveError(caught);
           await refreshFinancialQueries(queryClient, { kind: "rule" });
-          throw new Error("周期规则已保存，但自动入账设置未保存。请重试保存，已有规则不会重复创建。", { cause: caught });
+          throw caught;
         }
       }
       return item;
@@ -379,17 +361,9 @@ function PlanEditor({
   const derivedFlow = ["FIXED_INCOME", "VARIABLE_INCOME"].includes(values.category ?? "")
     ? "收入"
     : "支出";
-  const previewIsCurrent = preview?.signature === signature;
-  const previewCurrentValues = () => {
-    void form.handleSubmit((value) => {
-      if (previewGuard.current || saveGuard.current) return;
-      previewGuard.current = true;
-      previewMutation.mutate({ value, signature: JSON.stringify([targetMonth, form.getValues()]) });
-    })();
-  };
   const saveCurrentValues = (event: FormEvent<HTMLFormElement>) => {
     void form.handleSubmit((value) => {
-      if (saveGuard.current || previewGuard.current || !previewIsCurrent) return;
+      if (saveGuard.current) return;
       saveGuard.current = true;
       saveMutation.mutate(value);
     })(event);
@@ -405,15 +379,9 @@ function PlanEditor({
         footer={(
           <>
             <button className="button button-quiet" disabled={saveMutation.isPending} type="button" onClick={close}>取消</button>
-            {previewIsCurrent ? (
-              <button className="button button-primary" disabled={saveMutation.isPending} form="plan-editor-form" type="submit">
-                {saveMutation.isPending ? "保存中…" : "确认保存"}
-              </button>
-            ) : (
-              <button className="button button-primary" disabled={previewMutation.isPending} type="button" onClick={previewCurrentValues}>
-                {previewMutation.isPending ? "计算中…" : "预览并检查"}
-              </button>
-            )}
+            <button className="button button-primary" disabled={saveMutation.isPending} form="plan-editor-form" type="submit">
+              {saveMutation.isPending ? "保存中…" : "保存"}
+            </button>
           </>
         )}
       >
@@ -466,21 +434,15 @@ function PlanEditor({
           <label>备注<textarea rows={3} {...form.register("note")} /></label>
           </fieldset>
 
-          {previewIsCurrent && preview && (
-            <div className="preview-card" aria-live="polite">
-              <div><span>预览月份</span><strong>{targetMonth}</strong></div>
-              <div><span>生效状态</span><strong>{preview.data.effective ? "有效" : "未生效"}</strong></div>
-              <div><span>生成月度项目</span><strong>{preview.data.recognized_in_target_month ? "会" : "不会"}</strong></div>
-              <div><span>月度等价金额</span><strong>{formatMoney(preview.data.monthly_equivalent, preview.data.base_currency)}</strong></div>
-              <div><span>当月计划金额</span><strong>{formatMoney(preview.data.recognized_amount, preview.data.base_currency)}</strong></div>
-              <div><span>计划支付日</span><strong>{preview.data.scheduled_date ?? "—"}</strong></div>
-              {values.automaticEnabled && <div><span>下次自动入账</span><strong>{preview.data.next_automatic_date ?? "有效期内无到期日"}</strong></div>}
+          {policySaveError != null ? (
+            <div className="inline-error" role="alert">
+              <strong>周期规则已保存，自动入账设置尚未保存。</strong>
+              <p>{describeError(policySaveError)}</p>
+              <p>再次保存可重试，规则不会重复创建。</p>
             </div>
+          ) : saveMutation.isError && (
+            <div className="inline-error" role="alert">{describeError(saveMutation.error)}</div>
           )}
-          {(previewMutation.isError || saveMutation.isError) && (
-            <div className="inline-error" role="alert">{describeError(previewMutation.error ?? saveMutation.error)}</div>
-          )}
-          {policySaveError != null && <div className="inline-error" role="alert"><strong>周期规则已保存，自动入账设置尚未保存。</strong><p>{describeError(policySaveError)}</p><p>可再次确认保存以重试设置；不会重复创建规则。</p></div>}
         </form>
       </Dialog>
   );

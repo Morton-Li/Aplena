@@ -181,7 +181,7 @@ function MonthReportPage({ requestedMonth }: { requestedMonth: string }) {
   const next = selectedIndex >= 0 ? months[selectedIndex + 1] : undefined;
   return (
     <>
-      <header className="page-header history-report-header">
+      <header className="page-header history-report-header month-report-header">
         <div>
           <Link className="back-link" to="/history">← 返回历史报表</Link>
           <p className="eyebrow">月度详细报告</p>
