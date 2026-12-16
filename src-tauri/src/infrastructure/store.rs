@@ -20,6 +20,7 @@ const ACTUAL_ENTRY_SELECT: &str = "SELECT e.*, m.month, m.category, s.base_curre
 
 enum MonthlySelection {
     History,
+    AnnualCategory { year: String, category: Category },
     Month(YearMonth),
     Item(Uuid),
 }
@@ -435,6 +436,19 @@ impl Store {
         Self::read_monthly_items_on(&mut connection, MonthlySelection::Month(month)).await
     }
 
+    pub(crate) async fn list_annual_category_items(
+        &self,
+        year: String,
+        category: Category,
+    ) -> Result<Vec<StoredMonthlyItem>, StoreError> {
+        let mut connection = self.acquire().await?;
+        Self::read_monthly_items_on(
+            &mut connection,
+            MonthlySelection::AnnualCategory { year, category },
+        )
+        .await
+    }
+
     /// One joined read for history; summaries never perform a query per month.
     pub(crate) async fn list_history_monthly_items_on(
         connection: &mut SqliteConnection,
@@ -465,6 +479,16 @@ impl Store {
         );
         match selection {
             MonthlySelection::History => {}
+            MonthlySelection::AnnualCategory { year, category } => {
+                // Bind the first and last month anchors so the month index also works for 9999.
+                query
+                    .push(" WHERE m.month BETWEEN ")
+                    .push_bind(format!("{year}-01-01"))
+                    .push(" AND ")
+                    .push_bind(format!("{year}-12-01"))
+                    .push(" AND m.category = ")
+                    .push_bind(category.code());
+            }
             MonthlySelection::Month(month) => {
                 query
                     .push(" WHERE m.month = ")

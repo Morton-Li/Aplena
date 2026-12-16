@@ -90,8 +90,54 @@ describe("history year groups", () => {
     expect(group.plannedExpense).toBe("1200.00");
     expect(group.plannedNetBalance).toBe("800.00");
     expect(group.plannedSavingsRatePercent).toBe("40.00");
+    expect(group.incomeCompletionPercent).toBe("50.00");
+    expect(group.expenseCompletionPercent).toBe("71.67");
+    expect(group.netBalanceCompletionPercent).toBe("17.50");
+    expect(group.savingsRateCompletionPercent).toBe("35.00");
     expect(group.categories[0]).toMatchObject({ planned_amount: "800.00", actual_to_date: "760.00", actual_share_percent: "88.37" });
     expect(group.categories[1]).toMatchObject({ planned_amount: "400.00", actual_to_date: "100.00", actual_share_percent: "11.63" });
+  });
+
+  it("uses exact annual totals even when both displayed savings rates round to zero", () => {
+    const source = month("2026-06", "90071992547409.91", "90071992547409.89", "0.02");
+    source.planned_item_count = 2;
+    source.income.planned = "90071992547409.92";
+    source.expense.planned = "90071992547409.91";
+    source.net_balance.planned = "0.01";
+    const [group] = groupHistoryByYear([source]);
+    expect(group.plannedSavingsRatePercent).toBe("0.00");
+    expect(group.actualSavingsRatePercent).toBe("0.00");
+    expect(group.savingsRateCompletionPercent).toBe("200.00");
+  });
+
+  it("keeps negative actuals, missing actuals and nonpositive plan denominators distinct", () => {
+    const source = month("2026-02", "100.00", "125.00", "-25.00");
+    source.planned_item_count = 2;
+    source.income.planned = "200.00";
+    source.expense.planned = "100.00";
+    source.net_balance.planned = "100.00";
+    const [deficit] = groupHistoryByYear([source]);
+    expect(deficit.netBalanceCompletionPercent).toBe("-25.00");
+    expect(deficit.savingsRateCompletionPercent).toBe("-50.00");
+
+    source.income.actual_to_date = "0.00";
+    source.expense.actual_to_date = null;
+    source.net_balance.actual_to_date = "0.00";
+    const [zeroIncome] = groupHistoryByYear([source]);
+    expect(zeroIncome.incomeCompletionPercent).toBe("0.00");
+    expect(zeroIncome.expenseCompletionPercent).toBeNull();
+    expect(zeroIncome.netBalanceCompletionPercent).toBe("0.00");
+    expect(zeroIncome.savingsRateCompletionPercent).toBeNull();
+
+    source.income.actual_to_date = "100.00";
+    source.net_balance.actual_to_date = "100.00";
+    for (const [expense, net] of [["200.00", "0.00"], ["250.00", "-50.00"]]) {
+      source.expense.planned = expense;
+      source.net_balance.planned = net;
+      const [group] = groupHistoryByYear([source]);
+      expect(group.netBalanceCompletionPercent).toBeNull();
+      expect(group.savingsRateCompletionPercent).toBeNull();
+    }
   });
 
   it("preserves cents beyond floating point precision and signed refund totals", () => {

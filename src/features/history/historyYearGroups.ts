@@ -16,6 +16,10 @@ export interface HistoryYearGroup {
   plannedExpense: string;
   plannedNetBalance: string;
   plannedSavingsRatePercent: string | null;
+  incomeCompletionPercent: string | null;
+  expenseCompletionPercent: string | null;
+  netBalanceCompletionPercent: string | null;
+  savingsRateCompletionPercent: string | null;
   categories: CategoryBreakdown[];
 }
 
@@ -45,6 +49,13 @@ function buildYearGroup(year: string, months: MonthSummary[]): HistoryYearGroup 
   const plannedIncome = sumAmounts(sortedMonths.map((month) => month.income.planned));
   const plannedExpense = sumAmounts(sortedMonths.map((month) => month.expense.planned));
   const plannedNet = sumAmounts(sortedMonths.map((month) => month.net_balance.planned));
+
+  // Compare the two savings rates before rounding either one for display.
+  const savingsRateCompletionPercent =
+    incomeCents !== null && incomeCents > 0n && plannedIncome !== null && plannedIncome > 0n &&
+    netCents !== null && plannedNet !== null
+      ? sharePercent(plannedNet * incomeCents, netCents * plannedIncome)
+      : null;
 
   const categoryGroups = new Map<string, CategoryBreakdown[]>();
   for (const month of sortedMonths) {
@@ -84,6 +95,10 @@ function buildYearGroup(year: string, months: MonthSummary[]): HistoryYearGroup 
     plannedExpense: formatCents(plannedExpense) ?? "0.00",
     plannedNetBalance: formatCents(plannedNet) ?? "0.00",
     plannedSavingsRatePercent: sharePercent(plannedIncome, plannedNet),
+    incomeCompletionPercent: sharePercent(plannedIncome, incomeCents),
+    expenseCompletionPercent: sharePercent(plannedExpense, expenseCents),
+    netBalanceCompletionPercent: sharePercent(plannedNet, netCents),
+    savingsRateCompletionPercent,
     categories,
   };
 }

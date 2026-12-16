@@ -878,6 +878,9 @@ describe("dashboard and budget projection analytics", () => {
 
     expect(await screen.findByRole("table", { name: "重要偏差与待处理项目" })).toBeInTheDocument();
     expect(screen.getByText("待录入")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /查看.*项偏差/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "录入本月实际" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "进入月度执行" })).toHaveAttribute("href", "#/monthly");
   });
 
   it("uses a truthful empty report state instead of zero cards and N/A charts", async () => {
@@ -911,8 +914,21 @@ describe("dashboard and budget projection analytics", () => {
     render(<App />);
 
     expect(await screen.findByRole("heading", { name: "从本月第一项收入或支出开始" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "录入本月实际" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "配置下月预算（可选）" })).toHaveAttribute("href", "#/goals");
     expect(screen.queryByText("N/A")).not.toBeInTheDocument();
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
+  });
+
+  it("shows each annual result's completion against the annual plan", async () => {
+    installHarness({ history: [monthAnalytics()] });
+    window.location.hash = "#/history/year/2026";
+    render(<App />);
+
+    const table = await screen.findByRole("table", { name: "2026 年度执行结果" });
+    expect(within(table).getByRole("columnheader", { name: "达成率" })).toBeInTheDocument();
+    const results = within(table).getAllByRole("row").slice(1);
+    expect(results.map((row) => row.lastElementChild?.textContent)).toEqual(["95.67%", "90.61%", "97.94%", "102.37%"]);
   });
 
   it("shows planned and actual project rankings together without a ranking mode switch", async () => {

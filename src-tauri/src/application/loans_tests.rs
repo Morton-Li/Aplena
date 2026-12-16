@@ -859,11 +859,14 @@ async fn repayments_in_both_directions_only_post_extra_fees_as_income_or_expense
             assert_eq!(initial.actual_cash_net.as_deref(), Some("-1000.00"));
             assert_eq!(repayment.actual_cash_net.as_deref(), Some("412.00"));
         }
+        let items = service.list_monthly_items("2000-02".into()).await.unwrap();
+        assert_eq!(items[0].source_loan_id.as_deref(), Some(loan.id.as_str()));
         assert_eq!(
-            service.list_monthly_items("2000-02".into()).await.unwrap()[0]
-                .source_loan_id
-                .as_deref(),
-            Some(loan.id.as_str())
+            service
+                .list_annual_category_items("2000".into(), items[0].category.clone())
+                .await
+                .unwrap(),
+            items
         );
     }
 }

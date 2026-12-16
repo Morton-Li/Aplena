@@ -5,7 +5,7 @@ import {
   LegendComponent,
   TooltipComponent,
 } from "echarts/components";
-import { init, use as registerEChartsModules, type EChartsCoreOption } from "echarts/core";
+import { init, use as registerEChartsModules, type EChartsCoreOption, type ECElementEvent } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
 import { useEffect, useRef } from "react";
 
@@ -23,10 +23,12 @@ export function AnalyticsChart({
   option,
   label,
   height = 300,
+  onItemClick,
 }: {
   option: EChartsCoreOption;
   label: string;
   height?: number;
+  onItemClick?: (id: string) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
 
@@ -52,6 +54,13 @@ export function AnalyticsChart({
         decal: { show: false },
       },
     });
+    if (onItemClick) {
+      chart.on("click", "series", ({ data }: ECElementEvent) => {
+        if (data && typeof data === "object" && "id" in data && typeof data.id === "string") {
+          onItemClick(data.id);
+        }
+      });
+    }
     let width = container.current.clientWidth;
     let height = container.current.clientHeight;
     const observer =
@@ -70,7 +79,7 @@ export function AnalyticsChart({
       observer?.disconnect();
       chart.dispose();
     };
-  }, [label, option]);
+  }, [label, option, onItemClick]);
 
   return <div className="analytics-chart" ref={container} role="img" aria-label={label} style={{ height }} />;
 }
