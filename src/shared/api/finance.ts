@@ -250,7 +250,6 @@ export interface BudgetProjection {
   loan_fee_income?: string;
   loan_amount_due?: string;
   loan_amount_receivable?: string;
-  projected_cash_net?: string;
   projected_savings: string;
   projected_savings_rate_percent: string | null;
   fixed_commitment_ratio_percent: string | null;

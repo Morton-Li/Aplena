@@ -137,8 +137,18 @@ describe("historical month backfill", () => {
     setup({ historyMonths: [previous] });
     const report = await screen.findByRole("link", { name: /查看 2026 年 1 月 详细报告/ });
     expect(screen.queryByRole("button", { name: "补录历史月份" })).not.toBeInTheDocument();
+    const archive = within(screen.getByRole("table", { name: "2026 年月度详细报告" }));
+    expect(archive.getAllByRole("columnheader").map((header) => header.textContent))
+      .toEqual(["月份", "实际收入", "实际支出", "实际净结余", "储蓄率", "操作"]);
+    expect(archive.getByRole("row", { name: /2026 年 1 月/ }).children).toHaveLength(6);
     fireEvent.click(report);
     expect(await screen.findByRole("link", { name: "调整该月数据" })).toHaveAttribute("href", "/monthly?month=2026-01");
+    expect(screen.queryByText(/计划基准|仅实际/)).not.toBeInTheDocument();
+    const summary = screen.getByRole("region", { name: "2026-01 核心指标" });
+    expect(within(summary).getAllByText("¥ 0.00")).toHaveLength(3);
+    const statement = within(screen.getByRole("table", { name: "2026-01 月度执行结果" }));
+    const income = within(statement.getByRole("row", { name: /总收入/ }));
+    expect(income.getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["—", "¥ 0.00", "—", "—"]);
     expect(writes()).toHaveLength(0);
   });
 
@@ -365,7 +375,14 @@ describe("monthly project share charts", () => {
     expect(row).toHaveTextContent("¥ 0.00");
     expect(within(row).getAllByText("¥ 80.00")).toHaveLength(2);
     expect(row).not.toHaveTextContent("计划外");
-    expect(ranking.getByRole("row", { name: /交通/ })).toHaveTextContent("无计划基准");
+    const unplanned = ranking.getByRole("row", { name: /交通/ });
+    expect(within(unplanned).getByRole("cell", { name: "计划外" })).toBeInTheDocument();
+    expect(within(unplanned).getByRole("cell", { name: "—" })).toBeInTheDocument();
+    expect(screen.queryByText(/计划基准|仅实际/)).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "2026-01 核心指标" })).toHaveTextContent("计划 ¥ 0.00");
+    const variances = screen.getByRole("table", { name: "2026-01 重要偏差" });
+    expect(variances).toHaveTextContent("住宿");
+    expect(variances).not.toHaveTextContent("交通");
   });
 
   it("switches direction and basis, omitting missing, zero and negative amounts from the pie", async () => {
@@ -378,6 +395,7 @@ describe("monthly project share charts", () => {
       { ...project, monthly_item_id: "income", name: "工资", category: "FIXED_INCOME", flow_type: "INCOME", planned_amount: "1000.00", actual_amount: "900.00" },
     ] }] });
     const actual = await screen.findByRole("img", { name: "2026-01支出项目实际占比饼图" });
+    expect(screen.queryByRole("heading", { name: "重要偏差" })).not.toBeInTheDocument();
     expect(JSON.parse(actual.getAttribute("data-option")!).series[0].data).toEqual([{ id: "expense", name: "房租", value: 150 }]);
     fireEvent.click(within(screen.getByRole("group", { name: "项目占比口径" })).getByRole("button", { name: "计划占比" }));
     const planned = screen.getByRole("img", { name: "2026-01支出项目计划占比饼图" });

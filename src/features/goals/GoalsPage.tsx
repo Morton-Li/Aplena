@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { Fragment, useMemo } from "react";
 import { Link } from "react-router-dom";
 
 import {
@@ -57,11 +57,12 @@ export function GoalsPage() {
 
   const projection = projectionQuery.data;
   const hasRules = plansQuery.data.length > 0;
+  const loanAmounts = [
+    projection.loan_amount_due, projection.loan_amount_receivable,
+    projection.loan_fee_expenses, projection.loan_fee_income,
+  ];
   const hasBudget = hasRules || (decimalValue(projection.special_expenses ?? "0") ?? 0) > 0
-    || (decimalValue(projection.loan_amount_due ?? "0") ?? 0) > 0
-    || (decimalValue(projection.loan_amount_receivable ?? "0") ?? 0) > 0
-    || (decimalValue(projection.loan_fee_expenses ?? "0") ?? 0) > 0
-    || (decimalValue(projection.loan_fee_income ?? "0") ?? 0) > 0;
+    || loanAmounts.some((amount) => (decimalValue(amount ?? "0") ?? 0) > 0);
 
   return (
     <>
@@ -69,7 +70,7 @@ export function GoalsPage() {
         <div>
           <p className="eyebrow">下月规划</p>
           <h1>配置预算</h1>
-          <p>汇总周期规则与专项在 {monthLabel(projection.target_month)} 的预计收支与储蓄结果。</p>
+          <p>{monthLabel(projection.target_month)} 的预计收支、储蓄与借贷安排。</p>
         </div>
         <div className="goal-month-badge"><span>预算期间</span><strong>{projection.target_month}</strong><small>由系统自动推进</small></div>
       </header>
@@ -78,37 +79,51 @@ export function GoalsPage() {
         <BudgetProjectionSummary projection={projection} hasRules={hasBudget} />
         <ExpenseCategorySummary projection={projection} hasRules={hasBudget} />
       </div>
-      {projection.projected_cash_net !== undefined && <section className="report-card loan-month-card" aria-label="下月借贷预算">
+      {loanAmounts.some((amount) => amount !== undefined) && <section className="report-card loan-month-card" aria-label="下月借贷预算">
         <div className="special-section-heading"><h2>下月借贷安排</h2><Link className="text-button" to="/loans">管理借贷计划</Link></div>
-        <div className="loan-metrics">
-          <ProjectionMetric label="待还本息" value={formatMoney(projection.loan_amount_due ?? "0.00", projection.base_currency)} detail="计入现金流出" />
-          <ProjectionMetric label="待收本息" value={formatMoney(projection.loan_amount_receivable ?? "0.00", projection.base_currency)} detail="计入现金流入" />
+        <div className="goal-loan-metrics">
+          <ProjectionMetric label="待还本息" value={formatMoney(projection.loan_amount_due ?? "0.00", projection.base_currency)} detail="不计入预计支出" />
+          <ProjectionMetric label="待收本息" value={formatMoney(projection.loan_amount_receivable ?? "0.00", projection.base_currency)} detail="不计入预计收入" />
           <ProjectionMetric label="额外费用支出" value={formatMoney(projection.loan_fee_expenses ?? "0.00", projection.base_currency)} detail="已计入预计支出" />
           <ProjectionMetric label="额外费用收入" value={formatMoney(projection.loan_fee_income ?? "0.00", projection.base_currency)} detail="已计入预计收入" />
-          <ProjectionMetric label="含借贷的预计现金净结余" value={formatMoney(projection.projected_cash_net, projection.base_currency)} detail="预计储蓄 − 待还本息 + 待收本息" />
         </div>
         <p className="chart-note">仅汇总下月到期的未结金额。请核对同一借贷的周期规则，避免重复计算。</p>
       </section>}
 
-      <BudgetSourcesSummary projection={projection} />
+      <ExpenseBreakdown projection={projection} />
       <RecurringRulesPanel key="rules" targetMonth={projection.target_month} />
     </>
   );
 }
 
-function BudgetSourcesSummary({ projection }: { projection: BudgetProjection }) {
-  return <section className="report-card goal-budget-sources" aria-label="下月支出预算来源">
+function expenseParts(projection: BudgetProjection) {
+  const currency = projection.base_currency;
+  return [
+    { label: "周期规则月度预算", value: formatMoney(projection.recurring_expenses ?? projection.projected_expenses, currency), detail: "按月均金额汇总" },
+    { label: "专项月分配", value: formatMoney(projection.special_expenses ?? "0", currency), detail: "仅计入下月分配额" },
+    { label: "借贷额外费用", value: formatMoney(projection.loan_fee_expenses ?? "0", currency), detail: "仅计入下月到期费用" },
+  ];
+}
+
+function ExpenseBreakdown({ projection }: { projection: BudgetProjection }) {
+  return <section className="report-card" aria-label="下月支出构成">
     <header>
-      <div><p className="section-label">Budget Sources</p><h2>下月支出预算来源</h2></div>
+      <div><p className="section-label">Expense Breakdown</p><h2>下月支出构成</h2></div>
       <Link className="button button-secondary" to="/specials">管理专项</Link>
     </header>
-    <div className="goal-budget-source-grid">
-      <ProjectionMetric label="周期规则月度预算" value={formatMoney(projection.recurring_expenses ?? projection.projected_expenses, projection.base_currency)} detail="按周期规则的月均等价金额汇总" />
-      <ProjectionMetric label="专项月分配" value={formatMoney(projection.special_expenses ?? "0", projection.base_currency)} detail="直接计入该月分配金额" />
-      <ProjectionMetric label="借贷额外费用" value={formatMoney(projection.loan_fee_expenses ?? "0", projection.base_currency)} detail="按下月到期金额计入" />
-      <ProjectionMetric label="预计支出合计" value={formatMoney(projection.projected_expenses, projection.base_currency)} detail="周期预算、专项分配和借贷额外费用" />
+    <div className="goal-expense-formula">
+      {expenseParts(projection).map((part, index) => <Fragment key={part.label}>
+        {index > 0 && <span aria-hidden="true">+</span>}
+        <ProjectionMetric {...part} />
+      </Fragment>)}
+      <svg className="goal-expense-arrow" aria-hidden="true" width="28" height="16" viewBox="0 0 28 16" fill="none">
+        <path d="M1 8h25m-6-6 6 6-6 6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+      <div className="goal-expense-total">
+        <span>预计支出合计</span>
+        <strong>{formatMoney(projection.projected_expenses, projection.base_currency)}</strong>
+      </div>
     </div>
-    <p className="chart-note">专项总预算用于项目管理；下月测算只计入 {projection.target_month} 的月分配。</p>
   </section>;
 }
 
@@ -184,8 +199,7 @@ function BudgetProjectionDataTable({ projection }: { projection: BudgetProjectio
     ["必要支出", formatMoney(projection.essential_expenses, projection.base_currency)],
     ["固定承诺支出", formatMoney(projection.fixed_commitments, projection.base_currency)],
     ["自主性预算", formatMoney(projection.discretionary_budget, projection.base_currency)],
-    ["周期规则月度预算", formatMoney(projection.recurring_expenses ?? projection.projected_expenses, projection.base_currency)],
-    ["专项月分配", formatMoney(projection.special_expenses ?? "0", projection.base_currency)],
+    ...expenseParts(projection).map(({ label, value }) => [label, value]),
     ["预计支出", formatMoney(projection.projected_expenses, projection.base_currency)],
     ["预计储蓄", formatMoney(projection.projected_savings, projection.base_currency)],
     ["预计储蓄率", formatPercent(projection.projected_savings_rate_percent)],

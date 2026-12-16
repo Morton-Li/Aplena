@@ -860,11 +860,6 @@ impl FinanceService {
         let result = result
             .with_loan_charges(loan_income, loan_expense)
             .map_err(|e| AppError::from_domain(e, None))?;
-        let projected_cash_net = projected_cash_net(
-            result.projected_savings(),
-            &loans.planned_borrow_amount,
-            &loans.planned_lent_amount,
-        )?;
         Ok(BudgetProjectionDto {
             target_month: target_month.to_string(),
             base_currency: result.base_currency().to_string(),
@@ -881,7 +876,6 @@ impl FinanceService {
             loan_fee_income: loan_income.decimal_string(),
             loan_amount_due: loans.planned_borrow_amount,
             loan_amount_receivable: loans.planned_lent_amount,
-            projected_cash_net,
             projected_savings: result.projected_savings().decimal_string(),
             projected_savings_rate_percent: result
                 .projected_savings_rate()
@@ -1067,29 +1061,6 @@ impl FinanceService {
             }
         }
     }
-}
-
-/// Principal totals may span many contracts. They are derived amounts,
-/// not individual entries constrained to a signed SQLite integer.
-pub(super) fn projected_cash_net(
-    savings: pfcm_domain::SignedAmount,
-    principal_due: &str,
-    principal_receivable: &str,
-) -> Result<String, AppError> {
-    let principal = |value: &str| {
-        Decimal::from_str_exact(value)
-            .map_err(|_| AppError::from_domain(pfcm_domain::DomainError::InvalidAmount, None))
-    };
-    let due = principal(principal_due)?;
-    let receivable = principal(principal_receivable)?;
-    let cash = savings
-        .as_decimal()
-        .checked_sub(due)
-        .and_then(|value| value.checked_add(receivable))
-        .ok_or_else(|| AppError::from_domain(pfcm_domain::DomainError::ArithmeticOverflow, None))?;
-    pfcm_domain::SignedAmount::from_decimal(cash)
-        .map(pfcm_domain::SignedAmount::decimal_string)
-        .map_err(|error| AppError::from_domain(error, None))
 }
 
 fn parse_settings(input: SettingsInputDto) -> Result<Settings, AppError> {

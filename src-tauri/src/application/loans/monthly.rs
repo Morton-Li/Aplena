@@ -55,7 +55,6 @@ pub(super) async fn month_summary_on(
     .fetch_all(&mut *connection)
     .await
     .map_err(db)?;
-    let has_loan_cash = !rows.is_empty();
     for row in rows {
         let delta = i128::from(row.get::<i64, _>("delta_scaled"))
             + i128::from(row.get::<i64, _>("interest_delta"));
@@ -93,23 +92,6 @@ pub(super) async fn month_summary_on(
             totals[index] += i128::from(row.get::<i64, _>(*field));
         }
     }
-    let actual: Vec<i64> = sqlx::query_scalar(
-        "SELECT CASE WHEN (m.flow_type = 'INCOME') = (e.effect = 'INCREASE')
-                     THEN e.amount_scaled ELSE -e.amount_scaled END
-         FROM actual_entries e JOIN monthly_items m ON m.id = e.monthly_item_id
-         WHERE e.occurred_on BETWEEN ? AND ?",
-    )
-    .bind(&start)
-    .bind(&end)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(db)?;
-    let actual_cash_net = if !actual.is_empty() || has_loan_cash {
-        let cash = actual.into_iter().map(i128::from).sum::<i128>();
-        Some(monthly_money(cash + cash_in - cash_out)?)
-    } else {
-        None
-    };
     Ok(LoanMonthSummary {
         month: month.to_string(),
         currency,
@@ -117,7 +99,6 @@ pub(super) async fn month_summary_on(
         plan_review_required_count,
         actual_loan_in: monthly_money(cash_in)?,
         actual_loan_out: monthly_money(cash_out)?,
-        actual_cash_net,
         planned_borrow_amount: monthly_money(borrowed[0] + borrowed[1])?,
         planned_borrow_fees: monthly_money(borrowed[2])?,
         planned_borrow_total: monthly_money(borrowed.into_iter().sum())?,
