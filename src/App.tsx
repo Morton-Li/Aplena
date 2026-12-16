@@ -12,6 +12,7 @@ import {
 } from "react";
 import { HashRouter, Navigate, NavLink, Outlet, Route, Routes, useLocation } from "react-router-dom";
 
+import aplenaMark from "./assets/aplena-mark.svg";
 import { getDomainContract } from "./shared/api/domain";
 import { createFinanceQueryClient } from "./shared/api/queryClient";
 import { FinanceRefreshContext } from "./shared/components/FinanceRefreshContext";
@@ -359,11 +360,8 @@ function AppSidebar({ currentMonth, settings }: { currentMonth?: string; setting
   return (
     <aside className="sidebar" aria-label="主导航">
       <div className="brand-block">
-        <div className="brand-mark" aria-hidden="true"><span>$</span></div>
-        <div>
-          <p className="brand-name">Aplena</p>
-          <p className="brand-caption">Financial Capacity</p>
-        </div>
+        <img className="brand-mark" src={aplenaMark} alt="" draggable={false} />
+        <span className="brand-name">Aplena</span>
       </div>
       <nav className="navigation">
         {navigation.map((item) =>
