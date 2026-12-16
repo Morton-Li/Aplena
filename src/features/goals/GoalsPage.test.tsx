@@ -25,13 +25,37 @@ describe("budget projection sources", () => {
     vi.mocked(getBudgetProjection).mockResolvedValue(projection);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<QueryClientProvider client={client}><MemoryRouter><GoalsPage /></MemoryRouter></QueryClientProvider>);
-    const sources = await screen.findByRole("region", { name: "下月支出预算来源" });
+    const sources = await screen.findByRole("region", { name: "下月支出构成" });
     expect(within(sources).getByText("周期规则月度预算").parentElement).toHaveTextContent("¥ 100.00");
     expect(within(sources).getByText("专项月分配").parentElement).toHaveTextContent("¥ 250.00");
+    expect(within(sources).getByText("借贷额外费用").parentElement).toHaveTextContent("¥ 0.00");
     expect(within(sources).getByText("预计支出合计").parentElement).toHaveTextContent("¥ 350.00");
     expect(within(sources).getByRole("link", { name: "管理专项" })).toHaveAttribute("href", "/specials");
     expect(screen.getByText("预算图表")).toBeInTheDocument();
     expect(screen.queryByText("添加周期规则或专项月分配后，这里会汇总下月预计收入、支出与储蓄。")).not.toBeInTheDocument();
+  });
+
+  it("shows all four loan amounts separately and includes only outgoing fees in the expense total", async () => {
+    vi.mocked(getBudgetProjection).mockResolvedValue({
+      ...projection, loan_amount_due: "500.00", loan_amount_receivable: "300.00",
+      loan_fee_expenses: "10.25", loan_fee_income: "5.00",
+      fixed_commitments: "10.25", variable_income: "5.00",
+      projected_income: "1205.00", projected_expenses: "360.25", projected_savings: "844.75",
+    });
+    render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><GoalsPage /></MemoryRouter></QueryClientProvider>);
+    const loans = within(await screen.findByRole("region", { name: "下月借贷预算" }));
+    expect(loans.getByText("待还本息").parentElement).toHaveTextContent("¥ 500.00");
+    expect(loans.getByText("待收本息").parentElement).toHaveTextContent("¥ 300.00");
+    expect(loans.getByText("额外费用支出").parentElement).toHaveTextContent("¥ 10.25");
+    expect(loans.getByText("额外费用收入").parentElement).toHaveTextContent("¥ 5.00");
+    expect(screen.queryByText(/现金净结余/)).not.toBeInTheDocument();
+
+    const breakdown = within(screen.getByRole("region", { name: "下月支出构成" }));
+    expect(breakdown.getByText("借贷额外费用").parentElement).toHaveTextContent("¥ 10.25");
+    expect(breakdown.getByText("预计支出合计").parentElement).toHaveTextContent("¥ 360.25");
+    const overview = within(screen.getByRole("heading", { name: "下月预算概览" }).closest("section")!);
+    fireEvent.click(overview.getByRole("button", { name: "查看精确数据" }));
+    expect(overview.getByRole("row", { name: /借贷额外费用/ })).toHaveTextContent("¥ 10.25");
   });
 
   it("offers rate recovery and keeps rules available after a failed projection", async () => {

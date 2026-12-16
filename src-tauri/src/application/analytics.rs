@@ -196,12 +196,7 @@ fn build_analytics(
     projects.sort_by_key(|project| project.planned_rank);
     let mut important_variances = projects
         .iter()
-        .filter(|project| {
-            project
-                .variance_amount
-                .as_deref()
-                .is_some_and(|variance| variance != "0.00")
-        })
+        .filter(|project| project.variance_effect == "UNFAVORABLE")
         .cloned()
         .collect::<Vec<_>>();
     important_variances.sort_by(|left, right| {
@@ -347,6 +342,29 @@ mod tests {
     }
 
     #[test]
+    fn ranks_only_income_shortfalls_and_overspending_before_limiting_to_five() {
+        let items = [
+            item("工资", Category::FixedIncome, "100", Some("2000")),
+            item("少花", Category::EssentialExpense, "750", Some("10")),
+            item("奖金", Category::VariableIncome, "100", Some("80")),
+            item("房租", Category::EssentialExpense, "100", Some("130")),
+            item("餐饮", Category::EssentialExpense, "100", Some("150")),
+            item("交通", Category::EssentialExpense, "100", Some("110")),
+            item("兼职", Category::VariableIncome, "100", Some("60")),
+            item("日用", Category::EssentialExpense, "100", Some("101")),
+        ];
+        let report = build_month_analytics(YearMonth::new(2026, 6).unwrap(), "CNY", &items);
+        assert_eq!(
+            report
+                .important_variances
+                .iter()
+                .map(|item| item.name.as_str())
+                .collect::<Vec<_>>(),
+            ["餐饮", "兼职", "房租", "奖金", "交通"]
+        );
+    }
+
+    #[test]
     fn aggregates_income_expense_actuals_and_variance_semantics() {
         let items = vec![
             item("工资", Category::FixedIncome, "10000", Some("11000")),
@@ -373,21 +391,14 @@ mod tests {
             analytics.planned_savings_rate_percent.as_deref(),
             Some("68.18")
         );
-        assert_eq!(analytics.important_variances[0].name, "工资");
+        assert_eq!(analytics.important_variances.len(), 1);
+        assert_eq!(analytics.important_variances[0].name, "房租");
         assert_eq!(
             analytics.important_variances[0].variance_effect,
-            "FAVORABLE"
-        );
-        assert_eq!(
-            analytics
-                .important_variances
-                .iter()
-                .find(|item| item.name == "房租")
-                .unwrap()
-                .variance_effect,
             "UNFAVORABLE"
         );
         assert_eq!(analytics.projects[0].name, "工资");
+        assert_eq!(analytics.projects[0].variance_effect, "FAVORABLE");
         assert_eq!(analytics.projects[0].planned_rank, 1);
         assert_eq!(analytics.projects[0].actual_rank, Some(1));
         let bonus = analytics

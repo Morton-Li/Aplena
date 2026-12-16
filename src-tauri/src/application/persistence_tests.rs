@@ -2823,19 +2823,6 @@ async fn batched_rates_are_fresh_across_projection_preview_and_commit() {
     );
 }
 
-#[test]
-fn projection_keeps_aggregate_principal_wider_than_a_single_entry() {
-    let savings = pfcm_domain::SignedAmount::from_scaled_i64(101).unwrap();
-    assert_eq!(
-        super::service::projected_cash_net(savings, "184467440737095516.14", "0.01").unwrap(),
-        "-184467440737095515.12"
-    );
-    assert_eq!(
-        super::service::projected_cash_net(savings, "0.01", "184467440737095516.14").unwrap(),
-        "184467440737095517.14"
-    );
-}
-
 #[tokio::test]
 async fn projection_rounds_percentages_once_and_matches_month_analytics() {
     let service = FinanceService::with_clock(

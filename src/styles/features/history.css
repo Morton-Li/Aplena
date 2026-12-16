@@ -49,7 +49,7 @@
   margin: 10px 0 22px;
 }
 
-.history-overview .history-summary strong {
+.history-summary strong:last-child {
   margin-bottom: 0;
 }
 
@@ -203,7 +203,6 @@
 
 .history-year-table {
   width: 100%;
-  min-width: 840px;
   border-collapse: collapse;
   color: #334155;
   font-size: 10px;
@@ -250,10 +249,6 @@
   width: 112px;
 }
 
-.history-year-table th:nth-child(6) {
-  width: 142px;
-}
-
 .history-year-table th:last-child {
   width: 82px;
 }
@@ -262,27 +257,12 @@
   color: #172033;
   font-size: 11px;
   font-weight: 650;
+  white-space: nowrap;
 }
 
 .history-net-value {
   color: #172033;
   font-weight: 650;
-}
-
-.history-plan-state,
-.history-plan-column small {
-  display: block;
-}
-
-.history-plan-state {
-  color: #475569;
-  font-weight: 600;
-}
-
-.history-plan-column small {
-  margin-top: 2px;
-  color: #7c899c;
-  font-size: 8px;
 }
 
 .history-row-action {
@@ -351,14 +331,6 @@
     border-top: 1px solid #e5eaf1;
     border-left: 0;
   }
-
-  .history-secondary-column {
-    display: none;
-  }
-
-  .history-year-table {
-    min-width: 610px;
-  }
 }
 
 @media (max-width: 860px) {
@@ -366,17 +338,13 @@
   .history-structure-grid {
     grid-template-columns: 1fr;
   }
-
-  .history-plan-column {
-    display: none;
-  }
-
-  .history-year-table {
-    min-width: 470px;
-  }
 }
 
 @media (max-width: 680px) {
+
+  .history-secondary-column {
+    display: none;
+  }
 
   .history-summary article {
     flex-basis: 100%;

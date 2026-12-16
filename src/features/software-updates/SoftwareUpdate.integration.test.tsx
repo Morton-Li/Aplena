@@ -48,7 +48,9 @@ describe("software update integration", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "2026 年 8 月" });
     await user.click(screen.getByRole("link", { name: "设置" }));
-    await user.click(await screen.findByRole("button", { name: "重试读取更新设置" }));
+    const retry = await screen.findByRole("button", { name: "重试读取更新设置" });
+    expect(screen.queryByRole("button", { name: "立即检查更新" })).not.toBeInTheDocument();
+    await user.click(retry);
     await waitFor(() => expect(screen.getByRole("switch", { name: "启动后自动检查软件更新" })).toBeEnabled());
     expect(screen.queryByText(/sensitive local storage/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "重试读取更新设置" })).not.toBeInTheDocument();
@@ -60,9 +62,13 @@ describe("software update integration", () => {
     window.location.hash = "#/settings";
     render(<App />);
 
-    await user.click(await screen.findByRole("button", { name: "立即检查更新" }));
+    const card = await screen.findByRole("region", { name: "软件更新" });
+    expect(await within(card).findByText("当前版本 1.1.3")).toBeInTheDocument();
+    expect(within(card).getByRole("status")).toHaveTextContent("尚未检查");
+    await user.click(within(card).getByRole("button", { name: "立即检查更新" }));
 
-    expect(await screen.findByText("当前已是最新版本。")).toBeInTheDocument();
+    expect(within(card).getByRole("status")).toHaveTextContent("当前已是最新版本。");
+    expect(within(card).getByText(/上次检查/)).toHaveAttribute("datetime", "2026-09-07T02:00:00Z");
     expect(invokeMock).toHaveBeenCalledWith("check_software_update", { trigger: "MANUAL" });
     expect(invokeMock).not.toHaveBeenCalledWith("check_software_update", { trigger: "STARTUP" });
   });
@@ -140,13 +146,34 @@ describe("software update integration", () => {
       last_error: null,
       update_signing_ready: true,
     };
+    const status = within(screen.getByRole("region", { name: "软件更新" }));
+    act(() => { updateListener?.({ payload: { ...transferring, phase: "CHECKING", release: null } }); });
+    expect(status.getByRole("status")).toHaveTextContent("正在检查更新");
+    expect(status.getByRole("button", { name: "立即检查更新" })).toBeDisabled();
+
+    act(() => { updateListener?.({ payload: {
+      ...transferring,
+      total_bytes: null,
+      release: { ...transferring.release!, download_size_bytes: null },
+    } }); });
+    expect(status.getByRole("progressbar")).not.toHaveAttribute("value");
+    expect(status.getByText("25 B")).toBeInTheDocument();
+
     act(() => { updateListener?.({ payload: transferring }); });
     expect(await screen.findByText("25% · 25 B / 100 B")).toBeInTheDocument();
+    expect(status.getByRole("progressbar", { name: "软件下载进度" })).toHaveAttribute("value", "25");
     await user.click(screen.getByRole("button", { name: "取消下载" }));
     expect(invokeMock).toHaveBeenCalledWith("cancel_software_update");
 
     act(() => { updateListener?.({ payload: { ...transferring, phase: "VERIFYING", downloaded_bytes: 100 } }); });
     expect(await screen.findByText("正在验证更新签名")).toBeInTheDocument();
+    expect(status.getByRole("progressbar")).not.toHaveAttribute("value");
+    expect(screen.queryByRole("button", { name: "取消下载" })).not.toBeInTheDocument();
+
+    act(() => { updateListener?.({ payload: { ...transferring, phase: "INSTALLING", downloaded_bytes: 0 } }); });
+    expect(status.getByRole("status")).toHaveTextContent("正在安装更新");
+    expect(status.getByRole("progressbar")).not.toHaveAttribute("value");
+    expect(status.queryByText(/0% ·/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "取消下载" })).not.toBeInTheDocument();
 
     view.unmount();
@@ -175,7 +202,7 @@ describe("software update integration", () => {
     render(<App />);
 
     expect(await screen.findByRole("button", { name: "下载并安装" })).toBeDisabled();
-    expect(screen.getByText(/当前构建未嵌入生产 updater 公钥/)).toBeInTheDocument();
+    expect(screen.getByText(/当前版本无法验证更新签名/)).toBeInTheDocument();
   });
 
   it("focuses the notified update section and reports a failed restart inside the dialog", async () => {
@@ -192,6 +219,7 @@ describe("software update integration", () => {
     await user.click(await screen.findByRole("link", { name: "查看更新" }));
     const heading = await screen.findByRole("heading", { name: "软件更新" });
     await waitFor(() => expect(heading.closest("section")).toHaveFocus());
+    expect(screen.queryByRole("link", { name: "查看更新" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "下载并安装" }));
     await user.click(screen.getByRole("button", { name: "确认下载并安装" }));
     const dialog = within(await screen.findByRole("dialog", { name: "更新已安装" }));
@@ -226,9 +254,15 @@ describe("software update integration", () => {
     window.location.hash = "#/settings";
     render(<App />);
 
-    expect(await screen.findByText("Aplena 1.2.0 已可用。")).toBeInTheDocument();
+    const card = within(await screen.findByRole("region", { name: "软件更新" }));
+    expect(await card.findByRole("heading", { name: "Aplena 1.2.0" })).toBeInTheDocument();
+    expect(card.getByRole("status")).toHaveTextContent("有新版本可用");
+    expect(screen.queryByRole("link", { name: "查看更新" })).not.toBeInTheDocument();
+    expect(card.getByText("8.0 MB")).toBeInTheDocument();
+    expect(card.getByRole("region", { name: "更新说明" })).toHaveTextContent("Improves update safety.");
     await user.click(screen.getByRole("button", { name: "下载并安装" }));
     expect(screen.getByText(/开始前请先保存正在编辑的内容/)).toBeInTheDocument();
+    expect(card.getByRole("button", { name: "取消" })).toHaveFocus();
     expect(invokeMock).not.toHaveBeenCalledWith("download_and_install_software_update");
 
     await user.click(screen.getByRole("button", { name: "确认下载并安装" }));
@@ -237,6 +271,10 @@ describe("software update integration", () => {
     await waitFor(() => expect(later).toHaveFocus());
     await user.click(later);
     expect(screen.queryByRole("dialog", { name: "更新已安装" })).not.toBeInTheDocument();
-    expect(screen.getByText("Aplena 1.2.0 已安装，重启后生效。")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "完成重启" })).not.toBeInTheDocument();
+    expect(card.getByRole("status")).toHaveTextContent("已安装，重启后生效");
+    expect(card.getByRole("button", { name: "立即检查更新" })).toBeDisabled();
+    await user.click(screen.getByRole("link", { name: "总览" }));
+    expect(await screen.findByRole("link", { name: "完成重启" })).toHaveAttribute("href", "#/settings#software-update");
   });
 });

@@ -864,20 +864,52 @@ describe("dashboard and budget projection analytics", () => {
     expect(screen.getByText("灰蓝代表计划，蓝色代表当前实际；没有实际数据的指标按 0 绘制。")).toBeInTheDocument();
   });
 
-  it("does not present an unknown variance as a currency-only amount", async () => {
+  it("opens both trend tables newest first and keeps the charts chronological", async () => {
+    const months = ["2025-12", "2026-01", "2026-02", "2026-03", "2026-04", "2026-05", "2026-06", "2026-07", "2026-08"];
+    installHarness({ history: months.map((month) => monthAnalytics({ month })) });
+    render(<App />);
+    for (const name of ["收入、支出与净结余", "计划与实际储蓄率趋势"]) {
+      const heading = await screen.findByRole("heading", { name });
+      const card = within(heading.closest("section")!);
+      const chart = await card.findByRole("img");
+      const option = JSON.parse(chart.dataset.chartOption ?? "{}");
+      expect(option.xAxis.data).toEqual(months.slice(-8).map((month) => month.slice(2)));
+      fireEvent.click(card.getByRole("button", { name: "查看精确数据" }));
+      const rows = within(card.getByRole("table")).getAllByRole("link");
+      expect(rows.map((link) => link.textContent)).toEqual(months.slice(-8).reverse());
+      expect(rows[0]).toHaveAttribute("href", "#/history/2026-08");
+    }
+  });
+
+  it("omits the variance section when there are no income shortfalls or overruns", async () => {
     installHarness({
       analytics: monthAnalytics({
-        important_variances: [{
-          ...monthAnalytics().projects[1],
-          variance_amount: null,
-          variance_effect: "UNKNOWN",
-        }],
+        important_variances: [
+          monthAnalytics().projects[1],
+          { ...monthAnalytics().projects[0], actual_amount: "31000.00", variance_amount: "1000.00", variance_effect: "FAVORABLE" },
+        ],
       }),
     });
     render(<App />);
 
-    expect(await screen.findByRole("table", { name: "重要偏差与待处理项目" })).toBeInTheDocument();
-    expect(screen.getByText("待录入")).toBeInTheDocument();
+    await screen.findByRole("table", { name: "本月计划执行表" });
+    expect(screen.queryByRole("heading", { name: "收入缺口与超支明细" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "进入月度执行" })).not.toBeInTheDocument();
+  });
+
+  it("lists only adverse comparisons with the amounts and no status column", async () => {
+    const [salary, rent, electricity] = monthAnalytics().projects;
+    installHarness({ analytics: monthAnalytics({
+      important_variances: [
+        { ...rent, actual_amount: "5000.00", variance_amount: "-1000.00", variance_effect: "FAVORABLE" },
+        salary, electricity,
+      ],
+    }) });
+    render(<App />);
+    const table = within(await screen.findByRole("table", { name: "收入缺口与超支明细" }));
+    expect(table.getAllByRole("columnheader").map((header) => header.textContent)).toEqual(["项目", "分类", "计划", "实际", "差额"]);
+    expect(table.getAllByRole("rowheader").map((row) => row.textContent)).toEqual(["工资", "电费"]);
+    expect(table.getByRole("row", { name: /电费/ })).toHaveTextContent("127.00");
     expect(screen.queryByRole("button", { name: /查看.*项偏差/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "录入本月实际" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "进入月度执行" })).toHaveAttribute("href", "#/monthly");

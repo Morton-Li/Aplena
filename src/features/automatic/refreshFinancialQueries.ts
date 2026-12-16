@@ -18,23 +18,22 @@ export async function refreshFinancialQueries(client: QueryClient, change: Finan
     // Removing a source changes the allowed actions on existing snapshots.
     if (change.deleted) keys.push(["monthly-items"], ["automatic-occurrences"], queryKeys.annualCategoryItems());
   } else {
-    // Financial writes change the cash summary even when no loan was edited.
     const suffix = change.kind === "monthly" ? [change.month] : [];
     keys.push(
       ["monthly-items", ...suffix], ["month-analytics", ...suffix], ["month-preview", ...suffix],
-      ["loan-month", ...suffix], ["actual-entries"],
+      ["actual-entries"],
       queryKeys.existingMonths, queryKeys.historyAnalytics, queryKeys.historySummary,
       change.kind === "monthly" ? queryKeys.annualCategoryItems(change.month.slice(0, 4)) : queryKeys.annualCategoryItems(),
     );
     if (change.kind !== "monthly") keys.push(queryKeys.budgetProjection);
     if (change.kind === "loan") {
-      keys.push(loanQueryKeys.list, change.id ? loanQueryKeys.detail(change.id) : ["loan"]);
+      keys.push(loanQueryKeys.list, ["loan-month"], change.id ? loanQueryKeys.detail(change.id) : ["loan"]);
     } else {
       keys.push(specialQueryKeys.projects, change.kind === "special" && change.id
         ? specialQueryKeys.detail(change.id) : ["special-project"]);
     }
     if (change.kind === "monthly" || change.kind === "interrupted-check") keys.push(["automatic-occurrences"]);
-    if (change.kind === "interrupted-check") keys.push(queryKeys.startup, loanQueryKeys.list, ["loan"]);
+    if (change.kind === "interrupted-check") keys.push(queryKeys.startup, loanQueryKeys.list, ["loan"], ["loan-month"]);
   }
   await Promise.all(keys.map((queryKey) => client.invalidateQueries({ queryKey })));
 }
@@ -45,7 +44,6 @@ export async function refreshAutomaticChanges(queryClient: QueryClient, months: 
     queryClient.invalidateQueries({ queryKey: queryKeys.monthly(month) }),
     queryClient.invalidateQueries({ queryKey: queryKeys.monthAnalytics(month) }),
     queryClient.invalidateQueries({ queryKey: ["month-preview", month] }),
-    queryClient.invalidateQueries({ queryKey: ["loan-month", month] }),
   ]);
   for (const year of new Set(months.map((month) => month.slice(0, 4)))) {
     invalidations.push(queryClient.invalidateQueries({ queryKey: queryKeys.annualCategoryItems(year) }));

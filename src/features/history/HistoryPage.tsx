@@ -141,7 +141,14 @@ function HistoryYearSection({ group, expanded, onToggle }: { group: HistoryYearG
         <div className="history-year-table-frame" id={panelId}>
           <table className="history-year-table">
             <caption className="sr-only">{group.year} 年月度详细报告</caption>
-            <thead><tr><th>月份</th><th className="numeric-column history-secondary-column">实际收入</th><th className="numeric-column history-secondary-column">实际支出</th><th className="numeric-column">实际净结余</th><th className="numeric-column history-secondary-column">储蓄率</th><th className="history-plan-column">数据基准</th><th><span className="sr-only">操作</span></th></tr></thead>
+            <thead><tr>
+              <th>月份</th>
+              <th className="numeric-column history-secondary-column">实际收入</th>
+              <th className="numeric-column history-secondary-column">实际支出</th>
+              <th className="numeric-column">实际净结余</th>
+              <th className="numeric-column history-secondary-column">储蓄率</th>
+              <th><span className="sr-only">操作</span></th>
+            </tr></thead>
             <tbody>{group.months.map((item) => <HistoryMonthRow analytics={item} key={item.month} />)}</tbody>
           </table>
         </div>
@@ -185,7 +192,6 @@ function HistoryMonthRow({ analytics }: { analytics: MonthSummary }) {
       <td className="numeric-column history-secondary-column">{formatMoney(analytics.expense.actual_to_date, analytics.currency)}</td>
       <td className="numeric-column history-net-value">{formatMoney(analytics.net_balance.actual_to_date, analytics.currency)}</td>
       <td className="numeric-column history-secondary-column">{formatPercent(analytics.actual_savings_rate_percent)}</td>
-      <td className="history-plan-column"><span className="history-plan-state">{analytics.planned_item_count > 0 ? "有计划基准" : "仅实际"}</span><small>{analytics.total_item_count} 个类目</small></td>
       <td><Link aria-label={`查看 ${monthLabel(analytics.month)} 详细报告`} className="history-row-action" to={reportPath}>查看报告</Link></td>
     </tr>
   );
@@ -216,10 +222,9 @@ function MonthReportPage({ requestedMonth }: { requestedMonth: string }) {
           <Link className="back-link" to="/history">← 返回历史报表</Link>
           <p className="eyebrow">月度详细报告</p>
           <h1>{monthLabel(selected.month)}</h1>
-          <p>该月份的核心指标、计划执行、分类结构、项目排名与重要偏差。</p>
+          <p>查看当月收支、分类结构与项目排名。</p>
         </div>
         <div className="history-report-context">
-          <span className="context-chip">{selected.planned_item_count > 0 ? "有计划基准" : "仅实际"}</span>
           <strong>{selected.total_item_count} 个类目</strong>
           <Link className="button button-secondary" to={`/monthly?month=${selected.month}`}>调整该月数据</Link>
         </div>

@@ -203,7 +203,6 @@ pub struct LoanMonthSummary {
     pub plan_review_required_count: i64,
     pub actual_loan_in: String,
     pub actual_loan_out: String,
-    pub actual_cash_net: Option<String>,
     pub planned_borrow_amount: String,
     pub planned_borrow_fees: String,
     pub planned_borrow_total: String,

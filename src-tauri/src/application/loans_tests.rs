@@ -201,8 +201,11 @@ async fn monthly_cash_and_plan_totals_can_exceed_the_per_contract_limit() {
     let summary = service.loan_month_summary("2000-01".into()).await.unwrap();
     let total = "100000000000000000.00";
     assert_eq!(summary.actual_loan_in, total);
-    assert_eq!(summary.actual_cash_net.as_deref(), Some(total));
     assert_eq!(summary.planned_borrow_total, total);
+    let december = on_date(service.current_store().await, "1999-12-31");
+    let projection = december.budget_projection().await.unwrap();
+    assert_eq!(projection.loan_amount_due, total);
+    assert_eq!(projection.projected_savings, "0.00");
 }
 
 #[tokio::test]
@@ -220,24 +223,22 @@ async fn month_summary_includes_both_boundary_dates_and_excludes_adjacent_months
         repayment.occurred_on = date.into();
         commit_payment(&service, repayment).await;
     }
-    for (month, cash, planned) in [
-        ("2023-12", "1000.00", "210.00"),
-        ("2024-01", "-13.00", "250.00"),
-        ("2024-02", "-26.00", "250.00"),
-        ("2024-03", "-13.00", "250.00"),
+    for (month, received, paid, fees, planned) in [
+        ("2023-12", "1000.00", "0.00", None, "210.00"),
+        ("2024-01", "0.00", "10.00", Some("3.00"), "250.00"),
+        ("2024-02", "0.00", "20.00", Some("6.00"), "250.00"),
+        ("2024-03", "0.00", "10.00", Some("3.00"), "250.00"),
     ] {
         let summary = service.loan_month_summary(month.into()).await.unwrap();
-        assert_eq!(summary.actual_cash_net.as_deref(), Some(cash));
+        assert_eq!(summary.actual_loan_in, received);
+        assert_eq!(summary.actual_loan_out, paid);
+        let report = service.month_analytics(month.into()).await.unwrap();
+        assert_eq!(report.expense.actual_to_date.as_deref(), fees);
         assert_eq!(summary.planned_borrow_total, planned);
     }
-    assert_eq!(
-        service
-            .loan_month_summary("9999-12".into())
-            .await
-            .unwrap()
-            .actual_cash_net,
-        None
-    );
+    let empty = service.loan_month_summary("9999-12".into()).await.unwrap();
+    assert_eq!(empty.actual_loan_in, "0.00");
+    assert_eq!(empty.actual_loan_out, "0.00");
 }
 
 #[tokio::test]
@@ -286,14 +287,13 @@ async fn advances_update_principal_and_cash_months_in_both_directions() {
         assert_eq!(detail.advances[0].occurred_on, "2000-03-05");
         assert_eq!(service.list_existing_months().await.unwrap(), ["2000-03"]);
         let march = service.loan_month_summary("2000-03".into()).await.unwrap();
-        assert_eq!(
-            march.actual_cash_net.as_deref(),
-            Some(if direction == "BORROWED" {
-                "250.00"
-            } else {
-                "-250.00"
-            })
-        );
+        let (received, paid) = if direction == "BORROWED" {
+            ("250.00", "0.00")
+        } else {
+            ("0.00", "250.00")
+        };
+        assert_eq!(march.actual_loan_in, received);
+        assert_eq!(march.actual_loan_out, paid);
 
         service
             .delete_loan_advance(DeleteLoanActualInput {
@@ -851,13 +851,13 @@ async fn repayments_in_both_directions_only_post_extra_fees_as_income_or_expense
         if direction == "BORROWED" {
             assert_eq!(report.expense.actual_to_date.as_deref(), Some("2.00"));
             assert_eq!(report.income.actual_to_date, None);
-            assert_eq!(initial.actual_cash_net.as_deref(), Some("1000.00"));
-            assert_eq!(repayment.actual_cash_net.as_deref(), Some("-412.00"));
+            assert_eq!(initial.actual_loan_in, "1000.00");
+            assert_eq!(repayment.actual_loan_out, "410.00");
         } else {
             assert_eq!(report.income.actual_to_date.as_deref(), Some("2.00"));
             assert_eq!(report.expense.actual_to_date, None);
-            assert_eq!(initial.actual_cash_net.as_deref(), Some("-1000.00"));
-            assert_eq!(repayment.actual_cash_net.as_deref(), Some("412.00"));
+            assert_eq!(initial.actual_loan_out, "1000.00");
+            assert_eq!(repayment.actual_loan_in, "410.00");
         }
         let items = service.list_monthly_items("2000-02".into()).await.unwrap();
         assert_eq!(items[0].source_loan_id.as_deref(), Some(loan.id.as_str()));
@@ -878,14 +878,9 @@ async fn opening_balance_and_partial_repayments_keep_absence_and_cross_month_cor
         .create_loan(creation("BORROWED", true))
         .await
         .unwrap();
-    assert_eq!(
-        service
-            .loan_month_summary("2000-01".into())
-            .await
-            .unwrap()
-            .actual_cash_net,
-        None
-    );
+    let opening = service.loan_month_summary("2000-01".into()).await.unwrap();
+    assert_eq!(opening.actual_loan_in, "0.00");
+    assert_eq!(opening.actual_loan_out, "0.00");
     commit_schedule(&service, schedule(&loan, LoanFrequency::Month)).await;
     let first = payment(&loan, "100.00", "5.00");
     commit_payment(&service, first.clone()).await;
@@ -1173,7 +1168,6 @@ async fn daily_schedules_aggregate_due_dates_into_months_and_budget_includes_onl
     let projection = service.budget_projection().await.unwrap();
     assert_eq!(projection.projected_expenses, "0.00");
     assert_eq!(projection.loan_amount_due, "1025.00");
-    assert_eq!(projection.projected_cash_net, "-1025.00");
     assert_eq!(projection.projected_savings, "0.00");
 }
 
@@ -1621,12 +1615,13 @@ async fn one_combined_payment_rebases_interest_and_never_creates_monthly_income_
         assert_eq!(paid.loan.paid_amount, "5182.00");
         for (month, value) in [("2026-05", "1000.00"), ("2026-06", "4182.00")] {
             let summary = june.loan_month_summary(month.into()).await.unwrap();
-            let signed = if direction == "BORROWED" {
-                format!("-{value}")
+            let (received, paid) = if direction == "BORROWED" {
+                ("0.00", value)
             } else {
-                value.to_owned()
+                (value, "0.00")
             };
-            assert_eq!(summary.actual_cash_net, Some(signed));
+            assert_eq!(summary.actual_loan_in, received);
+            assert_eq!(summary.actual_loan_out, paid);
             assert!(
                 june.list_monthly_items(month.into())
                     .await
@@ -1697,7 +1692,7 @@ async fn agreed_interest_changes_the_opening_balance_but_not_the_amount_advanced
     commit_payment(&may, actual).await;
     let summary = may.loan_month_summary("2026-05".into()).await.unwrap();
     assert_eq!(summary.actual_loan_in, "1000.00");
-    assert_eq!(summary.actual_cash_net.as_deref(), Some("-3997.50"));
+    assert_eq!(summary.actual_loan_out, "5000.00");
     assert_eq!(
         may.month_analytics("2026-05".into())
             .await
@@ -1753,7 +1748,7 @@ async fn schedule_and_accrual_cover_the_same_interest_and_only_fees_enter_budget
     let budget = april.budget_projection().await.unwrap();
     assert_eq!(budget.loan_amount_receivable, "5100.00");
     assert_eq!(budget.loan_fee_income, "3.00");
-    assert_eq!(budget.projected_cash_net, "5103.00");
+    assert_eq!(budget.projected_savings, "3.00");
     assert_eq!(
         may.list_loans().await.unwrap()[0]
             .remaining_balance
@@ -1770,14 +1765,10 @@ async fn schedule_and_accrual_cover_the_same_interest_and_only_fees_enter_budget
     settle.occurred_on = "2026-05-01".into();
     commit_payment(&may, settle).await;
     assert_eq!(may.get_loan(loan.id).await.unwrap().loan.status, "SETTLED");
-    assert_eq!(
-        may.loan_month_summary("2026-05".into())
-            .await
-            .unwrap()
-            .actual_cash_net
-            .as_deref(),
-        Some("5103.00")
-    );
+    let summary = may.loan_month_summary("2026-05".into()).await.unwrap();
+    assert_eq!(summary.actual_loan_in, "5100.00");
+    let report = may.month_analytics("2026-05".into()).await.unwrap();
+    assert_eq!(report.income.actual_to_date.as_deref(), Some("3.00"));
 }
 
 #[tokio::test]
@@ -1807,7 +1798,7 @@ async fn legacy_interest_stays_posted_once_when_editing_a_note_or_adding_a_payme
     commit_payment(&service, payment(&loan, "50", "1")).await;
     let summary = service.loan_month_summary("2000-02".into()).await.unwrap();
     assert_eq!(summary.actual_loan_in, "150.00");
-    assert_eq!(summary.actual_cash_net.as_deref(), Some("158.00"));
+    assert_eq!(summary.actual_loan_out, "0.00");
     assert_eq!(
         service
             .month_analytics("2000-02".into())

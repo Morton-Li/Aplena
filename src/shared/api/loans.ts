@@ -62,7 +62,7 @@ export interface LoanDetail {
 export interface LoanMonthSummary {
   month: string; currency: string; has_loans: boolean; actual_loan_in: string; actual_loan_out: string;
   plan_review_required_count: number;
-  actual_cash_net: string | null; planned_borrow_amount: string; planned_borrow_fees: string; planned_borrow_total: string;
+  planned_borrow_amount: string; planned_borrow_fees: string; planned_borrow_total: string;
   planned_lent_amount: string; planned_lent_fees: string; planned_lent_total: string;
 }
 export const loanQueryKeys = {

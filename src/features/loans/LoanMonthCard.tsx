@@ -25,16 +25,15 @@ export function LoanMonthCard({ month, workspace = false }: { month: string; wor
         : <Link className="text-button" to="/loans">查看借贷</Link>}
     </div>
     {summary.plan_review_required_count > 0 && <p className="inline-error" role="alert">{summary.plan_review_required_count} 份合同的计划本金与剩余本金不一致，核对前暂停汇总待还和待收。</p>}
-    <div className="loan-metrics">
+    <div className="loan-metrics loan-flow-metrics">
       <LoanMetric label="本月待还" value={summary.plan_review_required_count > 0 ? null : summary.planned_borrow_total} currency={summary.currency} />
       <LoanMetric label="本月待收" value={summary.plan_review_required_count > 0 ? null : summary.planned_lent_total} currency={summary.currency} />
       <div className="loan-cash-metrics" id={cashId}>
         <LoanMetric label="实际本息流入" value={summary.actual_loan_in} currency={summary.currency} />
         <LoanMetric label="实际本息流出" value={summary.actual_loan_out} currency={summary.currency} />
-        <LoanMetric label="含借贷的现金净结余" value={summary.actual_cash_net} currency={summary.currency} />
       </div>
     </div>
-    <p id={noteId} className="chart-note">待还和待收按分期汇总。现金净结余 = 收支净额 + 本息净流入。额外费用已计入收支。</p>
+    <p id={noteId} className="chart-note">待还、待收按分期汇总。本息往来单独统计，额外费用计入收支。</p>
   </section>;
 }
 

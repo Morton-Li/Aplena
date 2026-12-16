@@ -452,7 +452,6 @@ pub fn calculate_budget_projection(
         loan_fee_income: Amount::zero().decimal_string(),
         loan_amount_due: Amount::zero().decimal_string(),
         loan_amount_receivable: Amount::zero().decimal_string(),
-        projected_cash_net: result.projected_savings().decimal_string(),
         projected_savings: result.projected_savings().decimal_string(),
         projected_savings_rate_percent: result
             .projected_savings_rate()

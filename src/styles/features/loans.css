@@ -130,6 +130,10 @@
 .loan-section h3,
 .loan-month-card h2 { margin: 0; }
 .loan-cash-metrics { display: contents; }
+.loan-month-card[data-compact] { container-type: inline-size; }
+@container (max-width: 640px) {
+  .loan-flow-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .loan-month-toggle { display: none; }
 .loan-table-scroll { max-height: 480px; overflow: auto; margin-top: 16px; }
 .loan-table-scroll th small { display: block; margin-top: 6px; font-weight: 400; color: #64748b; }

@@ -357,7 +357,6 @@ pub struct BudgetProjectionDto {
     pub loan_fee_income: String,
     pub loan_amount_due: String,
     pub loan_amount_receivable: String,
-    pub projected_cash_net: String,
     pub projected_savings: String,
     pub projected_savings_rate_percent: Option<String>,
     pub fixed_commitment_ratio_percent: Option<String>,
