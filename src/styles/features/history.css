@@ -45,8 +45,12 @@
   font-variant-numeric: var(--amount-font-variant);
 }
 
-.history-index-header .header-actions {
-  flex-shrink: 0;
+.history-overview .history-summary {
+  margin: 10px 0 22px;
+}
+
+.history-overview .history-summary strong {
+  margin-bottom: 0;
 }
 
 .year-report-detail .chart-data-flip {
@@ -427,4 +431,106 @@
 
 .month-report-detail > .history-summary {
   margin-top: 0;
+}
+
+.annual-category-link,
+.annual-item-expand {
+  padding: 3px 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.annual-category-link span,
+.annual-item-expand small {
+  margin-left: 8px;
+  color: var(--accent-hover);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.annual-category-link:hover,
+.annual-item-expand:hover {
+  color: var(--accent-hover);
+}
+
+.annual-ranking .dialog-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.annual-ranking-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.annual-ranking-toolbar strong {
+  display: block;
+  margin-top: 4px;
+  color: var(--ink);
+  font-size: 20px;
+  font-variant-numeric: var(--amount-font-variant);
+}
+
+.annual-ranking .table-scroll {
+  max-height: 55dvh;
+}
+
+.annual-ranking-table {
+  margin: 0;
+}
+
+.annual-ranking-table thead th {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+}
+
+.annual-ranking-table .annual-item-name {
+  min-width: 145px;
+  max-width: 240px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: left;
+}
+
+.annual-item-expand::before {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 9px 2px 2px;
+  border: solid var(--accent);
+  border-width: 0 1.5px 1.5px 0;
+  content: "";
+  transform: rotate(-45deg);
+}
+
+.annual-item-expand[aria-expanded="true"]::before {
+  transform: rotate(45deg);
+}
+
+.annual-item-name .table-link {
+  margin-left: 8px;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.annual-item-month {
+  color: var(--muted);
+  background: var(--surface-soft);
+}
+
+.annual-item-month .table-link {
+  display: inline-block;
+  min-width: 38px;
+  margin: 0 6px 0 16px;
 }

@@ -498,6 +498,30 @@ impl FinanceService {
             .collect())
     }
 
+    pub async fn list_annual_category_items(
+        &self,
+        year: String,
+        category: String,
+    ) -> Result<Vec<MonthlyItemDto>, AppError> {
+        let _operation = self.operation_gate.read().await;
+        if year.len() != 4 || year == "0000" || !year.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(AppError::from_domain(
+                pfcm_domain::DomainError::InvalidYearMonth,
+                Some("year"),
+            ));
+        }
+        let category = Category::from_str(&category)
+            .map_err(|error| AppError::from_domain(error, Some("category")))?;
+        Ok(self
+            .current_store()
+            .await
+            .list_annual_category_items(year, category)
+            .await?
+            .into_iter()
+            .map(monthly_item_dto)
+            .collect())
+    }
+
     pub async fn create_manual_monthly_item(
         &self,
         input: ManualMonthlyItemInputDto,

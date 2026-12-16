@@ -97,16 +97,6 @@ function DashboardHeader({ analytics, hasPlanBaseline }: { analytics: MonthAnaly
         <h1>{monthLabel(analytics.month)}</h1>
         <p>{currencyName(analytics.currency)} · {hasPlanBaseline ? "本月冻结计划与实际数据汇总" : "本月实际收支与财务报表汇总"}</p>
       </div>
-      {analytics.total_item_count > 0 && <div className="header-actions">
-        {analytics.important_variances.length > 0 && (
-          <button className="text-button" type="button" onClick={() => {
-            const report = document.getElementById("dashboard-variances");
-            report?.focus({ preventScroll: true });
-            report?.scrollIntoView?.({ block: "start" });
-          }}>查看 {analytics.important_variances.length} 项偏差</button>
-        )}
-        <Link className="button button-primary" to="/monthly">录入本月实际</Link>
-      </div>}
     </header>
   );
 }
@@ -122,13 +112,8 @@ function EmptyDashboard({ month, currency }: { month: string; currency: string }
       <EmptyState
         eyebrow="财务报表尚未建立"
         title="从本月第一项收入或支出开始"
-        description="直接录入本月实际后，收入、支出、净结余、分类结构与趋势图会自动生成。周期规则仅在需要自动生成后续月份基准时使用。"
-        action={
-          <div className="empty-actions">
-            <Link className="button button-primary" to="/monthly">录入本月实际</Link>
-            <Link className="button button-secondary" to="/goals">配置下月预算（可选）</Link>
-          </div>
-        }
+        description="在“月度执行”中记录本月收支后，这里会自动显示净结余、分类结构和趋势图。"
+        action={<Link className="button button-secondary" to="/goals">配置下月预算（可选）</Link>}
       />
     </div>
   );
@@ -344,7 +329,7 @@ function ExecutionReport({ analytics, actualQualifier, hasPlanBaseline }: { anal
 
 function VarianceReport({ analytics }: { analytics: MonthAnalytics }) {
   return (
-    <section className="report-card dashboard-table-card" id="dashboard-variances" tabIndex={-1}>
+    <section className="report-card dashboard-table-card">
       <header>
         <div><p className="section-label">关注事项</p><h2>重要偏差与待处理项目</h2></div>
         <Link className="text-link" to="/monthly">进入月度执行</Link>

@@ -269,6 +269,8 @@ export const queryKeys = {
   monthAnalytics: (month: string) => ["month-analytics", month] as const,
   historyAnalytics: ["history-analytics"] as const,
   historySummary: ["history-summary"] as const,
+  annualCategoryItems: (...scope: [] | [year: string, category?: string]) =>
+    ["annual-category-items", ...scope] as const,
   budgetProjection: ["budget-projection"] as const,
   monthPreview: (month: string, overrides: RateOverrideInput[] = []) =>
     ["month-preview", month, overrides] as const,
@@ -452,4 +454,12 @@ export function getBudgetProjection(
 
 export function getHistorySummary(invokeCommand: Invoke = invoke): Promise<HistorySummary> {
   return invokeCommand<HistorySummary>("get_history_summary");
+}
+
+export function listAnnualCategoryItems(
+  year: string,
+  category: string,
+  invokeCommand: Invoke = invoke,
+): Promise<MonthlyItem[]> {
+  return invokeCommand<MonthlyItem[]>("list_annual_category_items", { year, category });
 }

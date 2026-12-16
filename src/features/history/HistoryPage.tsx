@@ -5,6 +5,7 @@ import { Link, useParams } from "react-router-dom";
 import { getHistorySummary, getMonthAnalytics, listExistingMonths, queryKeys, type MonthSummary } from "../../shared/api/finance";
 import { EmptyState } from "../../shared/components/EmptyState";
 import { QueryErrorState } from "../../shared/components/QueryState";
+import { formatCents, sharePercent, sumAmounts } from "../../shared/formatting/amounts";
 import { formatMoney, formatPercent, isValidMonth, monthLabel } from "../../shared/formatting/finance";
 import { HistoricalMonthEntry } from "./HistoricalMonthEntry";
 import { MonthReportDetail } from "./MonthReportDetail";
@@ -58,11 +59,12 @@ function HistoryIndex({ months }: { months: MonthSummary[] }) {
         <div>
           <p className="eyebrow">历史归档</p>
           <h1>历史报表</h1>
-          <p>查看年度汇总与全年趋势，或进入某个月查看完整分析；可从月度报告调整实际条目。</p>
+          <p>按年查看收支趋势，进入月度报告可调整实际条目。</p>
         </div>
-        <div className="header-actions"><span className="context-chip">{groups.length} 个年度 · {months.length} 个月份</span><HistoricalMonthEntry /></div>
+        <span className="context-chip">{groups.length} 个年度 · {months.length} 个月份</span>
       </header>
 
+      <HistoryOverview groups={groups} />
       <section className="history-year-index" aria-labelledby="history-year-index-title">
         <header className="section-heading history-index-heading">
           <div><p className="section-label">Annual & Monthly Reports</p><h2 id="history-year-index-title">年度与月度报告</h2></div>
@@ -80,6 +82,34 @@ function HistoryIndex({ months }: { months: MonthSummary[] }) {
         </div>
       </section>
     </>
+  );
+}
+
+function HistoryOverview({ groups }: { groups: HistoryYearGroup[] }) {
+  const earliest = groups.at(-1)?.months.at(-1);
+  const latest = groups[0]?.months[0];
+  if (!earliest || !latest) return null;
+  const period = earliest.month === latest.month
+    ? monthLabel(latest.month)
+    : `${monthLabel(earliest.month)} 至 ${monthLabel(latest.month)}`;
+  const actualMonths = groups.reduce((count, group) => count + group.actualMonthCount, 0);
+  const income = sumAmounts(groups.map((group) => group.actualIncome));
+  const expense = sumAmounts(groups.map((group) => group.actualExpense));
+  const net = sumAmounts(groups.map((group) => group.actualNetBalance));
+
+  return (
+    <section className="history-overview" aria-labelledby="history-overview-title">
+      <header className="section-heading history-index-heading">
+        <div><p className="section-label">History Overview</p><h2 id="history-overview-title">历史总览</h2></div>
+        <span className="report-context">{period} · {actualMonths ? `${actualMonths} 个月有实际收支` : "尚无实际收支"}</span>
+      </header>
+      <div className="history-summary">
+        <article><span>累计收入</span><strong>{formatMoney(formatCents(income), latest.currency)}</strong></article>
+        <article><span>累计支出</span><strong>{formatMoney(formatCents(expense), latest.currency)}</strong></article>
+        <article><span>累计净结余</span><strong>{formatMoney(formatCents(net), latest.currency)}</strong></article>
+        <article><span>整体储蓄率</span><strong>{formatPercent(sharePercent(income, net))}</strong></article>
+      </div>
+    </section>
   );
 }
 
