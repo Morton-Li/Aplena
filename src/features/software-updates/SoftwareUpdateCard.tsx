@@ -113,6 +113,9 @@ function UpdateRelease({ status, release }: { status: SoftwareUpdateStatus; rele
         )}
       </div>
 
+      {release.next_series && (
+        <p className="software-update-step">请先安装 {release.version} 并重启，再检查 {release.next_series} 系列的更新。</p>
+      )}
       <div className="software-update-notes" role="region" aria-label="更新说明" tabIndex={0}>
         {release.notes?.trim() || "此版本未提供更新说明。"}
       </div>
@@ -167,7 +170,7 @@ function statusLabel({ phase, last_check }: SoftwareUpdateStatus) {
   }
   if (!last_check) return "尚未检查";
   return {
-    UP_TO_DATE: last_check.trigger === "MANUAL" ? "当前已是最新版本。" : "已是最新版本",
+    UP_TO_DATE: last_check.trigger === "MANUAL" ? "当前没有可安装的更新。" : "暂无可安装的更新",
     UPDATE_AVAILABLE: "上次发现更新",
     FAILED: "检查失败",
   }[last_check.outcome];

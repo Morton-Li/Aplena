@@ -93,7 +93,9 @@ Aplena 关注个人财务事实、月度执行和预算投影，不提供账户�
 
 ### 系统要求与下载
 
-构建目标为 macOS 11 及以上版本。正式版本通过严格的 `vMAJOR.MINOR.PATCH` 标签构建，发行流水线分别验证 Apple Silicon 与 Intel 安装包；实际可下载版本及资产以 [GitHub Releases](https://github.com/Morton-Li/Aplena/releases) 为准。已具备 updater 的安装可在后台检查稳定版，并在用户确认后下载、验签、安装和重启；未包含 updater 的早期安装需要先手动安装一次桥接版本。
+构建目标为 macOS 11 及以上版本。正式版本通过严格的 `vMAJOR.MINOR.PATCH` 标签构建，发行流水线分别验证 Apple Silicon 与 Intel 安装包。实际可下载版本及资产以 [GitHub Releases](https://github.com/Morton-Li/Aplena/releases) 为准。
+
+应用内更新按系列逐步进行。先安装当前系列的最新正式补丁并重启，再检查下一个系列。早期版本可能需要手动下载安装包。如果启动时出现“请先安装”提示，请按提示下载指定版本，退出应用，用指定版本打开原账本后再继续更新。出现提示时，当前版本尚未迁移账本。
 
 GitHub Actions 发行流程配置为使用项目的 “Morton Li” 自签名证书并校验证书指纹，同时使用独立的 Tauri updater 密钥验证更新包。两套签名不能互相替代；自签名证书不属于 Apple Developer ID 信任链，也未经过 Apple 公证，因此 macOS 仍可能在首次打开或更新后显示安全提示。本地自行构建的应用仅使用系统默认的 ad-hoc/linker 签名，普通开发构建也不会生成可发布的 updater 包。
 

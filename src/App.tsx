@@ -38,6 +38,7 @@ import {
   exitAfterStartupFailure,
   getNativeStartupStatus,
   nativeStartupQueryKey,
+  openRequiredRelease,
   retryNativeStartup,
 } from "./shared/api/nativeStartup";
 
@@ -127,29 +128,37 @@ function NativeBootstrap() {
   }
   if (startup.data?.ready) return <AppBootstrap />;
   const diagnostic = startup.data?.diagnostic;
+  const required = startup.data?.required_version;
+  const detail = diagnostic
+    ? describeError({ error_code: diagnostic.error_code, message_key: "error.native_startup" })
+    : "无法连接启动服务，请重试或退出后重新打开应用。";
+  const handleRecovery = () => {
+    setActionError("");
+    if (required) {
+      void openRequiredRelease().catch(() => setActionError(
+        `请在浏览器打开 https://github.com/Morton-Li/Aplena/releases/tag/v${required}`,
+      ));
+      return;
+    }
+    setRetrying(true);
+    void retryNativeStartup()
+      .then((status) => client.setQueryData(nativeStartupQueryKey, status))
+      .catch(() => setActionError("重试未完成，请稍后再试或退出应用。"))
+      .finally(() => setRetrying(false));
+  };
   return (
     <ApplicationFrameState
       tone="error"
-      title="本地账本暂时无法打开"
-      detail={diagnostic
-        ? describeError({ error_code: diagnostic.error_code, message_key: "error.native_startup" })
-        : "无法连接启动服务，请重试或退出后重新打开应用。"}
+      title={required ? `请先安装 Aplena ${required}` : "本地账本暂时无法打开"}
+      detail={required
+        ? `上次使用的版本较早，无法直接升级。本次未迁移账本。请退出应用，安装并运行 ${required}，确认原账本正常打开后再继续更新。`
+        : detail}
       action={
         <>
           <div className="form-actions">
-            <button
-              className="button button-primary"
-              disabled={retrying}
-              onClick={() => {
-                setRetrying(true);
-                setActionError("");
-                void retryNativeStartup()
-                  .then((status) => client.setQueryData(nativeStartupQueryKey, status))
-                  .catch(() => setActionError("重试未完成，请稍后再试或退出应用。"))
-                  .finally(() => setRetrying(false));
-              }}
-              type="button"
-            >{retrying ? "正在重试…" : "重试打开账本"}</button>
+            <button className="button button-primary" disabled={retrying} onClick={handleRecovery} type="button">
+              {required ? `打开 ${required} 下载页` : retrying ? "正在重试…" : "重试打开账本"}
+            </button>
             <button
               className="button button-secondary"
               disabled={retrying}

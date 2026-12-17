@@ -67,7 +67,7 @@ describe("software update integration", () => {
     expect(within(card).getByRole("status")).toHaveTextContent("尚未检查");
     await user.click(within(card).getByRole("button", { name: "立即检查更新" }));
 
-    expect(within(card).getByRole("status")).toHaveTextContent("当前已是最新版本。");
+    expect(within(card).getByRole("status")).toHaveTextContent("当前没有可安装的更新。");
     expect(within(card).getByText(/上次检查/)).toHaveAttribute("datetime", "2026-09-07T02:00:00Z");
     expect(invokeMock).toHaveBeenCalledWith("check_software_update", { trigger: "MANUAL" });
     expect(invokeMock).not.toHaveBeenCalledWith("check_software_update", { trigger: "STARTUP" });
@@ -231,10 +231,11 @@ describe("software update integration", () => {
   it("asks before installing and focuses the safe restart-later action", async () => {
     installHarness({
       updateStatus: {
-        current_version: "1.1.3",
+        current_version: "1.3.1",
         phase: "AVAILABLE",
         release: {
-          version: "1.2.0",
+          version: "1.3.10",
+          next_series: "1.4",
           notes: "Improves update safety.",
           published_at: "2026-09-07T00:00:00Z",
           download_size_bytes: 8_388_608,
@@ -255,7 +256,8 @@ describe("software update integration", () => {
     render(<App />);
 
     const card = within(await screen.findByRole("region", { name: "软件更新" }));
-    expect(await card.findByRole("heading", { name: "Aplena 1.2.0" })).toBeInTheDocument();
+    expect(await card.findByRole("heading", { name: "Aplena 1.3.10" })).toBeInTheDocument();
+    expect(card.getByText("请先安装 1.3.10 并重启，再检查 1.4 系列的更新。")).toBeInTheDocument();
     expect(card.getByRole("status")).toHaveTextContent("有新版本可用");
     expect(screen.queryByRole("link", { name: "查看更新" })).not.toBeInTheDocument();
     expect(card.getByText("8.0 MB")).toBeInTheDocument();
