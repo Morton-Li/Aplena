@@ -16,6 +16,7 @@ export type SoftwareUpdateCheckOutcome = "UP_TO_DATE" | "UPDATE_AVAILABLE" | "FA
 
 export interface SoftwareUpdateRelease {
   version: string;
+  next_series?: string;
   notes: string | null;
   published_at: string | null;
   download_size_bytes: number | null;

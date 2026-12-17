@@ -101,6 +101,32 @@ describe("planning workflows", () => {
     }
   });
 
+  it("shows the required installer without opening finance or passing a URL to native code", async () => {
+    installHarness();
+    const original = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "get_native_startup_status") return Promise.resolve({
+        ready: false, required_version: "1.3.10", diagnostic_saved: false,
+        diagnostic: null,
+      });
+      if (command === "open_required_release") return Promise.reject("unavailable");
+      return original(command, args);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "请先安装 Aplena 1.3.10" });
+    expect(screen.getByText(/本次未迁移账本/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "重试打开账本" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "打开 1.3.10 下载页" }));
+    expect(invokeMock).toHaveBeenCalledWith("open_required_release");
+    expect(await screen.findByRole("alert")).toHaveTextContent("https://github.com/Morton-Li/Aplena/releases/tag/v1.3.10");
+    expect(invokeMock).not.toHaveBeenCalledWith("get_startup_status");
+    expect(invokeMock).not.toHaveBeenCalledWith("ensure_default_settings");
+    expect(invokeMock).not.toHaveBeenCalledWith("check_software_update", { trigger: "STARTUP" });
+    await user.click(screen.getByRole("button", { name: "退出应用" }));
+    expect(invokeMock).toHaveBeenCalledWith("exit_after_startup_failure");
+  });
+
   it("keeps database startup failures visible, copies safe diagnostics and retries before enabling finance", async () => {
     installHarness();
     const original = invokeMock.getMockImplementation()!;

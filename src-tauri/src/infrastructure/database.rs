@@ -6,7 +6,8 @@ use std::{
 };
 
 use sqlx::{
-    migrate::Migrator,
+    Connection, SqliteConnection,
+    migrate::{MigrateError, Migrator},
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 
@@ -20,6 +21,57 @@ pub(crate) fn latest_schema_version() -> i64 {
         .map(|migration| migration.version)
         .max()
         .unwrap_or(0)
+}
+
+/// Inspect the original ledger before opening a writable pool. In particular,
+/// never let a missing migration table turn an existing ledger into a new one.
+pub(crate) async fn inspect_ledger(path: &Path) -> Result<Option<i64>, StoreError> {
+    if !path.try_exists().map_err(StoreError::StoragePermissions)? {
+        return Ok(None);
+    }
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .create_if_missing(false);
+    let mut connection = SqliteConnection::connect_with(&options).await?;
+    let has_history: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='_sqlx_migrations')",
+    )
+    .fetch_one(&mut connection)
+    .await?;
+    let history: Vec<(i64, i64, Vec<u8>)> = if has_history {
+        sqlx::query_as("SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(&mut connection)
+            .await?
+    } else {
+        Vec::new()
+    };
+    let Some((version, _, _)) = history.last() else {
+        let populated: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND name != '_sqlx_migrations')",
+        ).fetch_one(&mut connection).await?;
+        return if populated {
+            Err(MigrateError::VersionMissing(1).into())
+        } else {
+            Ok(None)
+        };
+    };
+    if *version > latest_schema_version() {
+        return Err(StoreError::FutureSchema);
+    }
+    let mut expected = MIGRATOR.iter();
+    for (number, success, checksum) in &history {
+        if *success != 1 {
+            return Err(MigrateError::Dirty(*number).into());
+        }
+        let migration = expected
+            .next()
+            .ok_or(MigrateError::VersionMissing(*number))?;
+        if *number != migration.version || checksum.as_slice() != migration.checksum.as_ref() {
+            return Err(MigrateError::VersionMismatch(*number).into());
+        }
+    }
+    Ok(Some(*version))
 }
 
 pub async fn open_database(path: &Path) -> Result<Store, StoreError> {

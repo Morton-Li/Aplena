@@ -100,9 +100,7 @@ test("release public key gate accepts a complete minisign envelope and rejects p
     encodedPublicKey,
   );
   assert.equal(releaseConfig.plugins.updater.pubkey, encodedPublicKey);
-  assert.deepEqual(releaseConfig.plugins.updater.endpoints, [
-    "https://github.com/Morton-Li/Aplena/releases/latest/download/latest.json",
-  ]);
+  assert.deepEqual(releaseConfig.plugins.updater.endpoints, []);
   assert.throws(() => buildTauriReleaseConfig({ bundle: {} }, encodedPublicKey));
 });
 

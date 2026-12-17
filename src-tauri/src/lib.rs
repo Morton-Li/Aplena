@@ -1,6 +1,7 @@
 mod application;
 mod application_updates;
 mod infrastructure;
+mod release_path;
 mod startup;
 
 use application::{
@@ -27,7 +28,7 @@ use application_updates::{
 };
 use startup::{
     NativeStartupService, exit_after_startup_failure, get_native_startup_status,
-    retry_native_startup,
+    open_required_release, retry_native_startup,
 };
 use std::path::{Path, PathBuf};
 use tauri::Manager;
@@ -116,6 +117,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_native_startup_status,
+            open_required_release,
             retry_native_startup,
             exit_after_startup_failure,
             create_loan,

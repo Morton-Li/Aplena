@@ -30,6 +30,7 @@ jobs:
       release: ${{ steps.version.outputs.release }}
       display_version: ${{ steps.version.outputs.display_version }}
       manifest_version: ${{ steps.version.outputs.manifest_version }}
+      release_tags: ${{ steps.history.outputs.tags }}
     steps:
       - name: Resolve trigger and version
         id: version
@@ -65,6 +66,21 @@ jobs:
           echo "display_version=$display_version" >> "$GITHUB_OUTPUT"
           echo "manifest_version=$manifest_version" >> "$GITHUB_OUTPUT"
 
+      - name: Freeze published upgrade history for both architectures
+        if: steps.version.outputs.release == 'true'
+        id: history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '
+            .[] | select(.draft == false and .prerelease == false and .published_at != null)
+            | .tag_name | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))
+          ' | paste -sd, -)"
+          test -n "$tags"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+
   package:
     name: macOS ${{ matrix.name }} package
     needs: metadata
@@ -90,6 +106,7 @@ jobs:
             artifact_arch: x86_64
     env:
       APLENA_BUILD_VERSION: ${{ needs.metadata.outputs.display_version }}
+      APLENA_RELEASE_TAGS: ${{ needs.metadata.outputs.release_tags }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4

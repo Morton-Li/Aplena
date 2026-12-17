@@ -182,7 +182,9 @@ React 页面 → Tauri IPC → FinanceService → 纯领域规则
 
 ## 存储、IPC 与安全
 
-启动解析应用数据目录并打开 `aplena.sqlite3`，使用外键、WAL、`synchronous=NORMAL`、5 秒 busy timeout 及最多 5 条连接。Unix 下目录设为 `0700`，数据库及已有 WAL/SHM 设为 `0600`。检查成功迁移版本后执行嵌入迁移；未来版本、校验和不匹配或迁移失败会阻止进入业务流程。独立启动服务保留故障窗口，显示安全错误分类、数据位置和可复制诊断，可重试或退出；成功打开后才注册财务服务。
+启动时先以只读连接核对已有 `aplena.sqlite3` 的完整 SQLx 迁移前缀、成功状态和校验和。[启动版本检查](../src-tauri/src/startup/upgrade.rs) 使用安装包内的发行记录和本地上次打开版本决定是否可继续。缺少必要版本时，启动页提供该版本的 GitHub 下载入口，不创建可写连接池。下载入口由原生端根据当前启动状态构造，WebView 无权指定 URL。高版本库和异常历史走原有错误处理，不引导降级。
+
+检查通过后才建立可写连接并执行嵌入迁移。连接使用外键、WAL、`synchronous=NORMAL`、5 秒 busy timeout 及最多 5 条连接。Unix 下目录设为 `0700`，数据库及已有 WAL/SHM 设为 `0600`。正式版在数据库打开和财务服务构造成功后原子保存 `aplena-opened-version.json`，只记录应用版本号和 schema。重开同版本无需改写该文件。启动失败时保留故障窗口、数据位置和可复制诊断。
 
 数据库未静态加密。权限和操作系统账户是当前保护边界，SQLCipher/系统凭据集成为未来候选。[开发文档](development.md)说明隔离冒烟目录与受控旧库转换，不能拿真实用户库测试。
 
@@ -190,7 +192,7 @@ IPC 实际注册表在 [`lib.rs`](../src-tauri/src/lib.rs)，DTO 与错误协议
 
 [`capabilities/main.json`](../src-tauri/capabilities/main.json) 只开放最小窗口能力，不向 WebView 开放 updater、shell 或任意文件系统插件权限。CSP 允许前端读取 ECB 汇率，软件更新网络请求由 Rust 执行；财务数据不上传。
 
-更新服务使用独立互斥状态机，阶段包括检查、可更新、下载、验签、安装、等待重启；通过 `software-update://status` 事件发送进度。它只接受受限 HTTPS GitHub Releases 端点及比当前版本新的稳定 SemVer。插件负责下载和 minisign 验签，仓库内 macOS 安装器在同卷验证应用身份并以 `RENAME_SWAP` 交换；不采用双重 rename、AppleScript 或提权回退。签名与发行检查见[开发、构建与发行](development.md)。
+更新服务使用独立互斥状态机，通过 `software-update://status` 事件发送进度。[版本选择](../src-tauri/src/release_path.rs) 使用[分页查询](../src-tauri/src/application_updates/releases.rs)得到的公开稳定版本，先取当前系列的最高补丁，再进入同一主版本内的相邻系列。服务只请求目标标签的 `releases/download/vX.Y.Z/latest.json`，核对清单版本和当前架构的精确归档地址。插件完成下载和 minisign 验签后，服务再次查询发行列表。请求失败或目标改变时停止安装。macOS 安装器在同卷验证应用身份并以 `RENAME_SWAP` 交换。签名与发行检查见[开发、构建与发行](development.md)。
 
 ## 验证位置
 
