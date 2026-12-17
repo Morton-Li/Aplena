@@ -11,11 +11,11 @@ import {
   type CategoryBreakdown,
   type MonthAnalytics,
   type MonthSummary,
-  type ProjectBreakdown,
 } from "../../shared/api/finance";
 import { AnalyticsChart } from "../../shared/components/AnalyticsChart";
 import { ChartDataFlip } from "../../shared/components/ChartDataFlip";
 import { EmptyState } from "../../shared/components/EmptyState";
+import { VarianceReport } from "../../shared/components/VarianceReport";
 import {
   compactMoney,
   currencyName,
@@ -81,7 +81,7 @@ export function DashboardPage() {
             hasPlanBaseline={hasPlanBaseline}
           />
           <ExecutionReport analytics={analytics} actualQualifier={actualQualifier} hasPlanBaseline={hasPlanBaseline} />
-          <VarianceReport analytics={analytics} />
+          <VarianceReport analytics={analytics} variant="dashboard" />
         </>
       )}
       <LoanMonthCard month={analytics.month} />
@@ -97,16 +97,6 @@ function DashboardHeader({ analytics, hasPlanBaseline }: { analytics: MonthAnaly
         <h1>{monthLabel(analytics.month)}</h1>
         <p>{currencyName(analytics.currency)} · {hasPlanBaseline ? "本月冻结计划与实际数据汇总" : "本月实际收支与财务报表汇总"}</p>
       </div>
-      {analytics.total_item_count > 0 && <div className="header-actions">
-        {analytics.important_variances.length > 0 && (
-          <button className="text-button" type="button" onClick={() => {
-            const report = document.getElementById("dashboard-variances");
-            report?.focus({ preventScroll: true });
-            report?.scrollIntoView?.({ block: "start" });
-          }}>查看 {analytics.important_variances.length} 项偏差</button>
-        )}
-        <Link className="button button-primary" to="/monthly">录入本月实际</Link>
-      </div>}
     </header>
   );
 }
@@ -122,13 +112,8 @@ function EmptyDashboard({ month, currency }: { month: string; currency: string }
       <EmptyState
         eyebrow="财务报表尚未建立"
         title="从本月第一项收入或支出开始"
-        description="直接录入本月实际后，收入、支出、净结余、分类结构与趋势图会自动生成。周期规则仅在需要自动生成后续月份基准时使用。"
-        action={
-          <div className="empty-actions">
-            <Link className="button button-primary" to="/monthly">录入本月实际</Link>
-            <Link className="button button-secondary" to="/goals">配置下月预算（可选）</Link>
-          </div>
-        }
+        description="在“月度执行”中记录本月收支后，这里会自动显示净结余、分类结构和趋势图。"
+        action={<Link className="button button-secondary" to="/goals">配置下月预算（可选）</Link>}
       />
     </div>
   );
@@ -218,6 +203,7 @@ function DashboardCharts({
   hasPlanBaseline: boolean;
 }) {
   const recentHistory = useMemo(() => history.slice(-8), [history]);
+  const newestFirst = [...recentHistory].reverse();
   const trendOption = useMemo(
     () => financialTrendOption(recentHistory, analytics.month, analytics.currency),
     [analytics.currency, analytics.month, recentHistory],
@@ -248,7 +234,7 @@ function DashboardCharts({
           {hasActualHistory(recentHistory, analytics.month) ? (
             <ChartDataFlip
               front={<AnalyticsChart option={trendOption} label="近八个月实际收入、支出与净结余趋势图" height={244} />}
-              back={<TrendDataTable months={recentHistory} currency={analytics.currency} />}
+              back={<TrendDataTable months={newestFirst} currency={analytics.currency} />}
               dataLabel="收入、支出与净结余精确数据"
               height={244}
             />
@@ -278,7 +264,7 @@ function DashboardCharts({
           {hasSavingsHistory(recentHistory, analytics.month) ? (
             <ChartDataFlip
               front={<AnalyticsChart option={savingsOption} label="近八个月计划储蓄率与实际储蓄率趋势图" height={244} />}
-              back={<SavingsTrendDataTable months={recentHistory} />}
+              back={<SavingsTrendDataTable months={newestFirst} />}
               dataLabel="计划与实际储蓄率精确数据"
               height={244}
             />
@@ -340,32 +326,6 @@ function ExecutionReport({ analytics, actualQualifier, hasPlanBaseline }: { anal
       </div>
     </section>
   );
-}
-
-function VarianceReport({ analytics }: { analytics: MonthAnalytics }) {
-  return (
-    <section className="report-card dashboard-table-card" id="dashboard-variances" tabIndex={-1}>
-      <header>
-        <div><p className="section-label">关注事项</p><h2>重要偏差与待处理项目</h2></div>
-        <Link className="text-link" to="/monthly">进入月度执行</Link>
-      </header>
-      {analytics.important_variances.length === 0 ? (
-        <p className="report-empty">当前没有需要重点处理的已录入偏差。</p>
-      ) : (
-        <div className="table-scroll">
-          <table className="data-table financial-table">
-            <caption className="sr-only">重要偏差与待处理项目</caption>
-            <thead><tr><th>项目</th><th>分类</th><th>计划</th><th>实际</th><th>差额</th><th>状态</th></tr></thead>
-            <tbody>{analytics.important_variances.map((item) => <VarianceRow currency={analytics.currency} item={item} key={item.monthly_item_id} />)}</tbody>
-          </table>
-        </div>
-      )}
-    </section>
-  );
-}
-
-function VarianceRow({ item, currency }: { item: ProjectBreakdown; currency: string }) {
-  return <tr><th>{item.name}</th><td>{categoryLabel(item.category)}</td><td>{formatMoney(item.planned_amount, currency)}</td><td>{formatMoney(item.actual_amount, currency)}</td><td>{formatMoney(item.variance_amount, currency)}</td><td><VarianceBadge comparison={item} /></td></tr>;
 }
 
 function VarianceBadge({ comparison }: { comparison: Pick<AmountComparison, "variance_effect"> }) {

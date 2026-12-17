@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActualEntryInput, MonthAnalytics, MonthlyItem } from "../../shared/api/finance";
 import { MonthlyPage } from "../monthly/MonthlyPage";
 import { HistoryPage } from "./HistoryPage";
+import { buildAnnualRanking } from "./annualRanking";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../../shared/components/AnalyticsChart", () => ({ AnalyticsChart: ({ option, label }: { option: unknown; label: string }) => <div role="img" aria-label={label} data-option={JSON.stringify(option)} /> }));
@@ -32,13 +33,19 @@ function Location() {
   return <output aria-label="当前地址">{location.pathname}{location.search}</output>;
 }
 
-function setup({ route = "/history", needsInitialization = false, historyMonths = [] }: { route?: string; needsInitialization?: boolean; historyMonths?: MonthAnalytics[] } = {}) {
+function setup({ route = "/history", needsInitialization = false, historyMonths = [], annualItems }: {
+  route?: string;
+  needsInitialization?: boolean;
+  historyMonths?: MonthAnalytics[];
+  annualItems?: (category: string) => MonthlyItem[];
+} = {}) {
   let items: MonthlyItem[] = [];
   let initialized = false;
   const entries: object[] = [];
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     switch (command) {
       case "get_history_summary": return { months: historyMonths } as never;
+      case "list_annual_category_items": return annualItems?.((args as { category: string }).category) as never;
       case "list_existing_months": return historyMonths.map((month) => month.month) as never;
       case "get_month_analytics": return (historyMonths.find((month) => month.month === (args as { month: string }).month) ?? { ...previous, month: (args as { month: string }).month, total_item_count: 0 }) as never;
       case "get_startup_status": return { current_month: "2026-11", initialization: null, error: null } as never;
@@ -126,10 +133,22 @@ describe("historical month backfill", () => {
     expect(writes()).toHaveLength(0);
   });
 
-  it("opens an existing month through the picker and retains its report adjustment link", async () => {
+  it("offers existing month adjustments through its report without the archive picker", async () => {
     setup({ historyMonths: [previous] });
-    expect(await screen.findByRole("link", { name: /查看 2026 年 1 月 详细报告/ })).toHaveAttribute("href", "/history/2026-01");
-    await chooseHistoricalMonth("2026-01");
+    const report = await screen.findByRole("link", { name: /查看 2026 年 1 月 详细报告/ });
+    expect(screen.queryByRole("button", { name: "补录历史月份" })).not.toBeInTheDocument();
+    const archive = within(screen.getByRole("table", { name: "2026 年月度详细报告" }));
+    expect(archive.getAllByRole("columnheader").map((header) => header.textContent))
+      .toEqual(["月份", "实际收入", "实际支出", "实际净结余", "储蓄率", "操作"]);
+    expect(archive.getByRole("row", { name: /2026 年 1 月/ }).children).toHaveLength(6);
+    fireEvent.click(report);
+    expect(await screen.findByRole("link", { name: "调整该月数据" })).toHaveAttribute("href", "/monthly?month=2026-01");
+    expect(screen.queryByText(/计划基准|仅实际/)).not.toBeInTheDocument();
+    const summary = screen.getByRole("region", { name: "2026-01 核心指标" });
+    expect(within(summary).getAllByText("¥ 0.00")).toHaveLength(3);
+    const statement = within(screen.getByRole("table", { name: "2026-01 月度执行结果" }));
+    const income = within(statement.getByRole("row", { name: /总收入/ }));
+    expect(income.getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["—", "¥ 0.00", "—", "—"]);
     expect(writes()).toHaveLength(0);
   });
 
@@ -167,6 +186,39 @@ describe("historical month backfill", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(invoke).toHaveBeenCalledWith("initialize_month", { input: { month: "2026-02", confirmed: true, rateOverrides: [{ currency: "USD", rate: "7" }] } });
     expect(writes().every(([command]) => command === "initialize_month")).toBe(true);
+  });
+});
+
+describe("history overview", () => {
+  const missing = { ...metric, actual_to_date: null };
+
+  it("summarizes all years before the report index using one read and a ratio of totals", async () => {
+    setup({ historyMonths: [
+      { ...previous, month: "2026-02", income: { ...metric, actual_to_date: "899.99" }, expense: { ...metric, actual_to_date: "800.00" }, net_balance: { ...metric, actual_to_date: "99.99" } },
+      { ...previous, month: "2025-11", income: { ...metric, actual_to_date: "100.01" }, expense: { ...metric, actual_to_date: "60.00" }, net_balance: { ...metric, actual_to_date: "40.01" } },
+      { ...previous, month: "2026-03", income: missing, expense: missing, net_balance: missing },
+    ] });
+    const overview = await screen.findByRole("region", { name: "历史总览" });
+    expect(overview.nextElementSibling).toHaveAccessibleName("年度与月度报告");
+    expect(overview).toHaveTextContent("2025 年 11 月 至 2026 年 3 月 · 2 个月有实际收支");
+    expect(within(overview).getAllByRole("article").map((card) => card.textContent)).toEqual([
+      "累计收入¥ 1,000.00", "累计支出¥ 860.00", "累计净结余¥ 140.00", "整体储蓄率14.00%",
+    ]);
+    expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual(["get_history_summary"]);
+  });
+
+  it("keeps missing actuals empty and distinguishes them from recorded zeroes", async () => {
+    setup({ historyMonths: [{ ...previous, income: missing, expense: missing, net_balance: missing }] });
+    const overview = await screen.findByRole("region", { name: "历史总览" });
+    expect(overview).toHaveTextContent("2026 年 1 月 · 尚无实际收支");
+    expect(within(overview).getAllByText("—")).toHaveLength(4);
+  });
+
+  it("shows zero amounts and leaves the savings rate empty when income is zero", async () => {
+    setup({ historyMonths: [previous] });
+    const overview = await screen.findByRole("region", { name: "历史总览" });
+    expect(within(overview).getAllByText("¥ 0.00")).toHaveLength(3);
+    expect(within(overview).getByText("整体储蓄率").parentElement).toHaveTextContent("—");
   });
 });
 
@@ -210,6 +262,100 @@ describe("annual reports", () => {
   });
 });
 
+describe("annual category rankings", () => {
+  const planned: MonthlyItem = {
+    ...monthly, id: "jan", month: "2026-01", source_plan_item_id: "rule-1", item_name: "旧名称",
+    item_source: "PLANNED", item_origin: "PLAN_LINKED", has_plan_baseline: true, planned_amount: "80.00", actual_amount: "50.00",
+  };
+  const items = [
+    planned,
+    { ...planned, id: "feb", month: "2026-02", item_name: "水电费", actual_amount: "70.00" },
+    { ...planned, id: "other", source_plan_item_id: "rule-2", item_name: "通勤", planned_amount: "180.00", actual_amount: "80.00" },
+    { ...monthly, item_name: "维修" },
+  ];
+  const report = {
+    ...previous, planned_item_count: 3,
+    income: { ...metric, planned: "500.00", actual_to_date: "600.00" },
+    expense: { ...metric, planned: "340.00", actual_to_date: "200.00" },
+    net_balance: { ...metric, planned: "160.00", actual_to_date: "400.00" },
+    categories: [
+      { category: "ESSENTIAL_EXPENSE", flow_type: "EXPENSE", planned_amount: "340.00", actual_to_date: "200.00", planned_share_percent: "100.00", actual_share_percent: "100.00" },
+      { category: "FIXED_INCOME", flow_type: "INCOME", planned_amount: "500.00", actual_to_date: "600.00", planned_share_percent: "100.00", actual_share_percent: "100.00" },
+    ],
+  };
+
+  it("reads a single category on demand and ranks combined or separate months by either amount", async () => {
+    setup({ route: "/history/year/2026", historyMonths: [report], annualItems: () => items });
+    const statement = within(await screen.findByRole("table", { name: "2026 年度执行结果" }));
+    expect(statement.getByRole("columnheader", { name: "达成率" })).toBeInTheDocument();
+    expect(statement.getAllByRole("row").slice(1).map((row) => row.lastElementChild?.textContent))
+      .toEqual(["120.00%", "58.82%", "250.00%", "208.33%"]);
+    expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual(["get_history_summary"]);
+    fireEvent.click(screen.getByRole("button", { name: "查看必要支出项目排名" }));
+    const table = within(await screen.findByRole("table", { name: "必要支出项目排名" }));
+    expect(invoke).toHaveBeenCalledWith("list_annual_category_items", { year: "2026", category: "ESSENTIAL_EXPENSE" });
+    const first = table.getAllByRole("row")[1];
+    expect(first).toHaveTextContent("水电费");
+    expect(first).toHaveTextContent("¥ 160.00");
+    expect(first).toHaveTextContent("¥ 120.00");
+    expect(first).toHaveTextContent("60.00%");
+    expect(table.getByRole("row", { name: /维修/ })).toHaveTextContent("未录入");
+    expect(table.queryByText("旧名称")).not.toBeInTheDocument();
+    fireEvent.click(table.getByRole("button", { name: /水电费/ }));
+    const january = table.getByRole("row", { name: /旧名称/ });
+    expect(january).toHaveTextContent("¥ 50.00");
+    expect(within(january).getByRole("link", { name: "查看 2026 年 1 月 详细报告" })).toHaveAttribute("href", "/history/2026-01");
+    fireEvent.click(table.getByRole("button", { name: "计划金额" }));
+    expect(table.getAllByRole("row")[1]).toHaveTextContent("通勤");
+    expect(table.getAllByRole("row")[1]).toHaveTextContent("52.94%");
+    fireEvent.click(screen.getByRole("button", { name: "按月分列" }));
+    expect(table.getAllByRole("row")).toHaveLength(5);
+    fireEvent.click(table.getByRole("button", { name: "实际金额" }));
+    expect(table.getAllByRole("row")[1]).toHaveTextContent("40.00%");
+    fireEvent.click(screen.getByRole("button", { name: "合并同一计划" }));
+    expect(table.getAllByRole("row")).toHaveLength(4);
+    expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual(["get_history_summary", "list_annual_category_items"]);
+  });
+
+  it("opens the selected income category, inherits the plan basis and retries a failed read in place", async () => {
+    const read = vi.fn().mockImplementationOnce(() => { throw new Error("offline"); })
+      .mockReturnValueOnce([{ ...planned, item_name: "工资", category: "FIXED_INCOME", flow_type: "INCOME" }])
+      .mockReturnValueOnce([]);
+    setup({ route: "/history/year/2026", historyMonths: [report], annualItems: read });
+    fireEvent.click(await screen.findByRole("button", { name: "收入结构" }));
+    fireEvent.click(screen.getByRole("button", { name: "计划占比" }));
+    fireEvent.click(screen.getByRole("button", { name: "查看固定收入项目排名" }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    const income = within(await screen.findByRole("table", { name: "固定收入项目排名" }));
+    expect(income.getByRole("button", { name: "计划金额" })).toHaveAttribute("aria-pressed", "true");
+    expect(income.getByText("工资")).toBeInTheDocument();
+    expect(read).toHaveBeenCalledWith("FIXED_INCOME");
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    fireEvent.click(screen.getByRole("button", { name: "支出结构" }));
+    fireEvent.click(screen.getByRole("button", { name: "查看必要支出项目排名" }));
+    expect(await screen.findByText("该年度此类别下暂无项目。")).toBeInTheDocument();
+    expect(read).toHaveBeenLastCalledWith("ESSENTIAL_EXPENSE");
+    expect(writes()).toHaveLength(0);
+  });
+
+  it("only merges matching sources and preserves zeroes, refunds, missing values and large cent differences", () => {
+    const special = { ...planned, source_plan_item_id: null, source_special_project_id: "rule-1", item_origin: "SPECIAL_PROJECT" as const };
+    const ranking = buildAnnualRanking([
+      { ...planned, actual_amount: "90071992547409.93" },
+      { ...planned, id: "another", source_plan_item_id: "other", actual_amount: "90071992547409.92" },
+      { ...special, id: "s1", actual_amount: "-4.01" },
+      { ...special, id: "s2", month: "2026-03", actual_amount: "1.00" },
+      { ...monthly, id: "manual", item_name: planned.item_name, actual_amount: "0.00" },
+      { ...planned, id: "detached", source_plan_item_id: null, actual_amount: null },
+    ], "ACTUAL", true);
+    expect(ranking.rows.map((row) => row.actual)).toEqual([9007199254740993n, 9007199254740992n, 0n, -301n, null]);
+    expect(ranking.rows[3].plan).toBe(16000n);
+    expect(ranking.rows[2].plan).toBeNull();
+    expect(buildAnnualRanking([{ ...monthly, actual_amount: "-0.01" }], "ACTUAL", true).rows[0].share).toBeNull();
+  });
+});
+
 describe("monthly project share charts", () => {
   it("distinguishes an explicit zero allocation from an unplanned actual in the same report", async () => {
     const zero = {
@@ -229,7 +375,14 @@ describe("monthly project share charts", () => {
     expect(row).toHaveTextContent("¥ 0.00");
     expect(within(row).getAllByText("¥ 80.00")).toHaveLength(2);
     expect(row).not.toHaveTextContent("计划外");
-    expect(ranking.getByRole("row", { name: /交通/ })).toHaveTextContent("无计划基准");
+    const unplanned = ranking.getByRole("row", { name: /交通/ });
+    expect(within(unplanned).getByRole("cell", { name: "计划外" })).toBeInTheDocument();
+    expect(within(unplanned).getByRole("cell", { name: "—" })).toBeInTheDocument();
+    expect(screen.queryByText(/计划基准|仅实际/)).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "2026-01 核心指标" })).toHaveTextContent("计划 ¥ 0.00");
+    const variances = screen.getByRole("table", { name: "2026-01 重要偏差" });
+    expect(variances).toHaveTextContent("住宿");
+    expect(variances).not.toHaveTextContent("交通");
   });
 
   it("switches direction and basis, omitting missing, zero and negative amounts from the pie", async () => {
@@ -242,6 +395,7 @@ describe("monthly project share charts", () => {
       { ...project, monthly_item_id: "income", name: "工资", category: "FIXED_INCOME", flow_type: "INCOME", planned_amount: "1000.00", actual_amount: "900.00" },
     ] }] });
     const actual = await screen.findByRole("img", { name: "2026-01支出项目实际占比饼图" });
+    expect(screen.queryByRole("heading", { name: "重要偏差" })).not.toBeInTheDocument();
     expect(JSON.parse(actual.getAttribute("data-option")!).series[0].data).toEqual([{ id: "expense", name: "房租", value: 150 }]);
     fireEvent.click(within(screen.getByRole("group", { name: "项目占比口径" })).getByRole("button", { name: "计划占比" }));
     const planned = screen.getByRole("img", { name: "2026-01支出项目计划占比饼图" });

@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { NavLink } from "react-router-dom";
+import { NavLink, useMatch } from "react-router-dom";
 
 import { describeError, isAppError } from "../../shared/formatting/errors";
 import { Dialog } from "../../shared/components/Dialog";
@@ -153,7 +153,8 @@ export function SoftwareUpdateProvider({ children }: { children: ReactNode }) {
 
 export function SoftwareUpdateBanner() {
   const { status } = useSoftwareUpdate();
-  if (!status?.release || !["AVAILABLE", "READY_TO_RESTART"].includes(status.phase)) return null;
+  const onSettingsPage = useMatch("/settings");
+  if (onSettingsPage || !status?.release || !["AVAILABLE", "READY_TO_RESTART"].includes(status.phase)) return null;
 
   return (
     <aside className="software-update-banner" aria-live="polite">

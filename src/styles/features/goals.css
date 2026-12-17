@@ -62,39 +62,6 @@
   font-size: 11px;
 }
 
-.preview-card {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
-  padding: 14px;
-  background: #dde8d9;
-  border: 1px solid #cadbc7;
-  border-radius: 12px;
-}
-
-.preview-card span,
-.preview-card strong {
-  display: block;
-}
-
-.preview-card span {
-  color: #6a796f;
-  font-size: 11px;
-}
-
-.preview-card strong {
-  margin-top: 5px;
-  font-size: 11px;
-  line-height: 1.4;
-}
-
-@media (max-width: 1040px) {
-
-  .preview-card {
-    grid-template-columns: repeat(3, 1fr);
-  }
-}
-
 @media (max-width: 760px) {
 
   .mode-options {
@@ -452,35 +419,83 @@
   }
 }
 
-.goal-budget-source-grid {
+.goal-loan-metrics {
   display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
-}
-
-.goal-budget-source-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
   margin-top: 14px;
 }
 
-.goal-budget-source-grid > div {
+.goal-expense-formula {
   display: grid;
-  gap: 6px;
-  min-width: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr) auto) minmax(0, 1.1fr);
+  gap: 10px;
+  margin-top: 14px;
 }
 
-.goal-budget-source-grid strong {
-  font-variant-numeric: tabular-nums;
+.goal-expense-formula > span,
+.goal-expense-arrow {
+  place-self: center;
+  color: var(--accent);
+  font-size: 18px;
+  font-weight: 500;
 }
 
-.goal-budget-source-grid span,
-.goal-budget-source-grid small {
-  color: var(--muted);
+.goal-expense-formula > div {
+  padding: 12px;
+  border-radius: var(--radius-control);
   font-size: 12px;
 }
 
-@media (max-width: 760px) {
+.goal-expense-formula .projection-metric span {
+  color: var(--ink-soft);
+  font-size: inherit;
+}
 
-  .goal-budget-source-grid {
+.goal-expense-formula small {
+  font-size: 11px;
+}
+
+.goal-expense-total {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  color: var(--accent-hover);
+  background: var(--surface-tint);
+  font-weight: 600;
+}
+
+.goal-expense-total strong {
+  font-size: clamp(16px, 1.55vw, 20px);
+  font-variant-numeric: var(--amount-font-variant);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1060px) {
+  .goal-expense-formula {
+    grid-template-columns: repeat(2, minmax(0, 1fr) auto) minmax(0, 1fr);
+  }
+
+  .goal-expense-arrow {
+    grid-column: 1 / -1;
+    transform: rotate(90deg) scale(.8);
+  }
+
+  .goal-expense-total {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+}
+
+@media (max-width: 560px) {
+  .goal-loan-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .goal-expense-formula {
     grid-template-columns: 1fr;
   }
 }

@@ -31,7 +31,7 @@ export function LoanAdvanceEditor({ loan, advance, onClose, onSaved }: {
     <button className="button button-quiet" disabled={mutation.isPending} onClick={close} type="button">取消</button>
     <button className="button button-primary" disabled={mutation.isPending} form={form} type="submit">{mutation.isPending ? "保存中…" : "保存"}</button>
   </>}>
-    <p className="dialog-intro">追加款增加合同本金，并记入发生月的本金现金{loan.direction === "BORROWED" ? "流入" : "流出"}。如已安排分期，请核对后续计划。</p>
+    <p className="dialog-intro">追加本金计入当月现金{loan.direction === "BORROWED" ? "流入" : "流出"}。如有分期，请核对后续计划。</p>
     <form id={form} className="loan-form" onSubmit={submit}><fieldset disabled={mutation.isPending}>
       <label>追加本金（{loan.currency}）<input autoFocus data-dialog-initial-focus required inputMode="decimal" pattern={amountPattern} value={principal} onChange={(event) => setPrincipal(event.target.value)} /></label>
       <label>发生日期<input required type="date" min={loan.started_on} max={localToday()} value={occurredOn} onChange={(event) => setOccurredOn(event.target.value)} /></label>

@@ -21,6 +21,7 @@ function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   client.setQueryData(queryKeys.monthly("2026-10"), []);
   client.setQueryData(queryKeys.monthAnalytics("2026-10"), {});
+  client.setQueryData(queryKeys.monthAnalytics("2026-02"), {});
   client.setQueryData(loanQueryKeys.month("2026-10"), {});
   client.setQueryData(loanQueryKeys.month("2026-02"), {});
   render(<QueryClientProvider client={client}><MemoryRouter initialEntries={["/specials?id=trip"]}><SpecialsPage /><LocationProbe /></MemoryRouter></QueryClientProvider>);
@@ -121,11 +122,11 @@ describe("specials page", () => {
     expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "delete_actual_entry")).toHaveLength(1);
     expect(client.getQueryState(queryKeys.monthly("2026-10"))?.isInvalidated).toBe(true);
     expect(client.getQueryState(queryKeys.monthAnalytics("2026-10"))?.isInvalidated).toBe(true);
-    expect(client.getQueryState(loanQueryKeys.month("2026-10"))?.isInvalidated).toBe(true);
+    expect(client.getQueryState(loanQueryKeys.month("2026-10"))?.isInvalidated).toBe(false);
     await waitFor(() => expect(screen.queryByRole("button", { name: "编辑条目" })).not.toBeInTheDocument());
   });
 
-  it("refreshes the historical loan balance after recording a special refund", async () => {
+  it("refreshes the historical report independently of loans after a special refund", async () => {
     mockService();
     const client = renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "添加支出或退款" }));
@@ -134,17 +135,19 @@ describe("specials page", () => {
     fireEvent.click(screen.getByRole("option", { name: "退款" }));
     fireEvent.change(screen.getByLabelText(/原币金额/), { target: { value: "50.00" } });
     fireEvent.click(screen.getByRole("button", { name: "保存条目" }));
-    await waitFor(() => expect(client.getQueryState(loanQueryKeys.month("2026-02"))?.isInvalidated).toBe(true));
+    await waitFor(() => expect(client.getQueryState(queryKeys.monthAnalytics("2026-02"))?.isInvalidated).toBe(true));
+    expect(client.getQueryState(loanQueryKeys.month("2026-02"))?.isInvalidated).toBe(false);
     expect(invoke).toHaveBeenCalledWith("create_special_actual_entry", { input: expect.objectContaining({ month: "2026-02", effect: "DECREASE", amount: "50.00" }) });
   });
 
-  it("invalidates the loan balance after editing a special actual snapshot", async () => {
+  it("refreshes monthly analytics without expiring loan data after a special edit", async () => {
     mockService();
     const client = renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "编辑条目" }));
     fireEvent.change(screen.getByLabelText(/原币金额/), { target: { value: "40.00" } });
     fireEvent.click(screen.getByRole("button", { name: "保存条目" }));
-    await waitFor(() => expect(client.getQueryState(loanQueryKeys.month("2026-10"))?.isInvalidated).toBe(true));
+    await waitFor(() => expect(client.getQueryState(queryKeys.monthAnalytics("2026-10"))?.isInvalidated).toBe(true));
+    expect(client.getQueryState(loanQueryKeys.month("2026-10"))?.isInvalidated).toBe(false);
     expect(invoke).toHaveBeenCalledWith("update_actual_entry", { input: expect.objectContaining({ id: "expense", amount: "40.00", exchangeRate: "7.00000000" }) });
   });
 });

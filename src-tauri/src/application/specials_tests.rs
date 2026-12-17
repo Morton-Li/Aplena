@@ -219,6 +219,13 @@ async fn promotes_the_canonical_container_without_copying_actuals_or_plan_amount
     assert_eq!(promoted.planned_amount, "1000.00");
     assert_eq!(promoted.actual_amount.as_deref(), Some("600.00"));
     assert_eq!(promoted.actual_entry_count, 1);
+    assert_eq!(
+        service
+            .list_annual_category_items("2026".into(), "ESSENTIAL_EXPENSE".into())
+            .await
+            .unwrap(),
+        std::slice::from_ref(promoted)
+    );
 
     let analytics = service.month_analytics("2026-06".to_owned()).await.unwrap();
     assert_eq!(analytics.expense.planned, "2000.00");

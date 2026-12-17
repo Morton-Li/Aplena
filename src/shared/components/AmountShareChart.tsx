@@ -3,10 +3,11 @@ import { useMemo } from "react";
 import { decimalValue, formatMoney } from "../formatting/finance";
 import { PieAnalyticsChart } from "./PieAnalyticsChart";
 
-export function AmountShareChart({ items, currency, label }: {
+export function AmountShareChart({ items, currency, label, onItemClick }: {
   items: Array<{ id: string; name: string; amount: string | null }>;
   currency: string;
   label: string;
+  onItemClick?: (id: string) => void;
 }) {
   const data = useMemo(() => items.flatMap((item) => {
     const amount = decimalValue(item.amount);
@@ -31,7 +32,7 @@ export function AmountShareChart({ items, currency, label }: {
 
   return <>
     {data.length > 0
-      ? <PieAnalyticsChart option={option} label={label} height={300} />
+      ? <PieAnalyticsChart option={option} label={label} height={300} onItemClick={onItemClick} />
       : <p className="share-chart-empty" role="status">暂无可绘制的正金额数据。</p>}
     <p className="chart-note">饼图按正金额合计计算占比；未录入、零金额及负金额不参与，完整数据见明细表。</p>
   </>;

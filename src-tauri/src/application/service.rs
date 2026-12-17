@@ -8,7 +8,7 @@ use chrono::Utc;
 use pfcm_domain::{
     ActualEntry, ActualEntryEffect, ActualEntryOrigin, Amount, CalendarDate, Category,
     CurrencyCode, ExchangeRate, MonthlyItem, PlanItem, ProjectionInput, RecognitionMode, Settings,
-    YearMonth, calculate_budget_projection,
+    YearMonth, calculate_budget_projection, monthly_equivalent, recognized_amount,
 };
 use rust_decimal::{Decimal, RoundingStrategy};
 use tokio::sync::RwLock;
@@ -423,9 +423,7 @@ impl FinanceService {
 
     pub async fn create_plan_item(&self, input: PlanItemInputDto) -> Result<PlanItemDto, AppError> {
         let _operation = self.operation_gate.write().await;
-        self.require_settings().await?;
-        let plan_item = parse_plan_item(input, false)?;
-        self.require_currency_rate(plan_item.currency()).await?;
+        let plan_item = self.plan_for_save(input, false, self.today()?).await?;
         let stored = self
             .current_store()
             .await
@@ -437,10 +435,9 @@ impl FinanceService {
 
     pub async fn update_plan_item(&self, input: PlanItemInputDto) -> Result<PlanItemDto, AppError> {
         let _operation = self.operation_gate.write().await;
-        self.require_settings().await?;
-        let plan_item = parse_plan_item(input, true)?;
-        self.require_currency_rate(plan_item.currency()).await?;
-        self.update_plan_and_automatic_policy_at_unlocked(&plan_item, self.today()?)
+        let today = self.today()?;
+        let plan_item = self.plan_for_save(input, true, today).await?;
+        self.update_plan_and_automatic_policy_at_unlocked(&plan_item, today)
             .await
             .map(plan_item_dto)
     }
@@ -495,6 +492,30 @@ impl FinanceService {
             .current_store()
             .await
             .list_monthly_items(month)
+            .await?
+            .into_iter()
+            .map(monthly_item_dto)
+            .collect())
+    }
+
+    pub async fn list_annual_category_items(
+        &self,
+        year: String,
+        category: String,
+    ) -> Result<Vec<MonthlyItemDto>, AppError> {
+        let _operation = self.operation_gate.read().await;
+        if year.len() != 4 || year == "0000" || !year.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(AppError::from_domain(
+                pfcm_domain::DomainError::InvalidYearMonth,
+                Some("year"),
+            ));
+        }
+        let category = Category::from_str(&category)
+            .map_err(|error| AppError::from_domain(error, Some("category")))?;
+        Ok(self
+            .current_store()
+            .await
+            .list_annual_category_items(year, category)
             .await?
             .into_iter()
             .map(monthly_item_dto)
@@ -829,21 +850,16 @@ impl FinanceService {
             ));
         }
         let loan_expense: Amount = loans
-            .planned_borrow_charges
+            .planned_borrow_fees
             .parse()
             .map_err(|e| AppError::from_domain(e, None))?;
         let loan_income: Amount = loans
-            .planned_lent_charges
+            .planned_lent_fees
             .parse()
             .map_err(|e| AppError::from_domain(e, None))?;
         let result = result
             .with_loan_charges(loan_income, loan_expense)
             .map_err(|e| AppError::from_domain(e, None))?;
-        let projected_cash_net = projected_cash_net(
-            result.projected_savings(),
-            &loans.planned_borrow_principal,
-            &loans.planned_lent_principal,
-        )?;
         Ok(BudgetProjectionDto {
             target_month: target_month.to_string(),
             base_currency: result.base_currency().to_string(),
@@ -856,11 +872,10 @@ impl FinanceService {
             projected_expenses: result.projected_expenses().decimal_string(),
             recurring_expenses: recurring_expenses.decimal_string(),
             special_expenses: special_expenses.decimal_string(),
-            loan_interest_expenses: loan_expense.decimal_string(),
-            loan_interest_income: loan_income.decimal_string(),
-            loan_principal_due: loans.planned_borrow_principal,
-            loan_principal_receivable: loans.planned_lent_principal,
-            projected_cash_net,
+            loan_fee_expenses: loan_expense.decimal_string(),
+            loan_fee_income: loan_income.decimal_string(),
+            loan_amount_due: loans.planned_borrow_amount,
+            loan_amount_receivable: loans.planned_lent_amount,
             projected_savings: result.projected_savings().decimal_string(),
             projected_savings_rate_percent: result
                 .projected_savings_rate()
@@ -964,25 +979,34 @@ impl FinanceService {
             .ok_or_else(|| AppError::business("SETUP_REQUIRED", "error.setup_required"))
     }
 
-    pub(crate) async fn require_currency_rate(
+    async fn plan_for_save(
         &self,
-        currency: &CurrencyCode,
-    ) -> Result<(), AppError> {
+        input: PlanItemInputDto,
+        id_required: bool,
+        today: CalendarDate,
+    ) -> Result<PlanItem, AppError> {
         let settings = self.require_settings().await?;
+        let plan = parse_plan_item(input, id_required)?;
+        let base = settings.value.base_currency();
         let mut connection = self
             .current_store()
             .await
             .acquire()
             .await
             .map_err(AppError::from)?;
-        let rate =
-            Store::get_exchange_rate_on(&mut connection, currency, settings.value.base_currency())
-                .await
-                .map_err(AppError::from)?;
-        if rate.is_none() {
-            return Err(missing_rate_error(currency));
-        }
-        Ok(())
+        let rate = Store::get_exchange_rate_on(&mut connection, plan.currency(), base)
+            .await?
+            .ok_or_else(|| missing_rate_error(plan.currency()))?;
+        // Both projections must fit before writing. A payment due next month
+        // can overflow even when its monthly equivalent fits.
+        let target = today
+            .year_month()
+            .next_month()
+            .map_err(|e| AppError::from_domain(e, None))?;
+        monthly_equivalent(&plan, target, &rate, base)
+            .and_then(|_| recognized_amount(&plan, target, &rate, base))
+            .map_err(|e| AppError::from_domain(e, Some("plannedAmount")))?;
+        Ok(plan)
     }
 
     async fn ensure_month_initialized_at_unlocked(
@@ -1037,29 +1061,6 @@ impl FinanceService {
             }
         }
     }
-}
-
-/// Principal totals may span many contracts. They are derived amounts,
-/// not individual entries constrained to a signed SQLite integer.
-pub(super) fn projected_cash_net(
-    savings: pfcm_domain::SignedAmount,
-    principal_due: &str,
-    principal_receivable: &str,
-) -> Result<String, AppError> {
-    let principal = |value: &str| {
-        Decimal::from_str_exact(value)
-            .map_err(|_| AppError::from_domain(pfcm_domain::DomainError::InvalidAmount, None))
-    };
-    let due = principal(principal_due)?;
-    let receivable = principal(principal_receivable)?;
-    let cash = savings
-        .as_decimal()
-        .checked_sub(due)
-        .and_then(|value| value.checked_add(receivable))
-        .ok_or_else(|| AppError::from_domain(pfcm_domain::DomainError::ArithmeticOverflow, None))?;
-    pfcm_domain::SignedAmount::from_decimal(cash)
-        .map(pfcm_domain::SignedAmount::decimal_string)
-        .map_err(|error| AppError::from_domain(error, None))
 }
 
 fn parse_settings(input: SettingsInputDto) -> Result<Settings, AppError> {

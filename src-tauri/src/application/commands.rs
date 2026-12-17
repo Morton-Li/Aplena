@@ -235,6 +235,15 @@ pub async fn list_monthly_items(
 }
 
 #[tauri::command]
+pub async fn list_annual_category_items(
+    service: State<'_, FinanceService>,
+    year: String,
+    category: String,
+) -> Result<Vec<MonthlyItemDto>, AppError> {
+    service.list_annual_category_items(year, category).await
+}
+
+#[tauri::command]
 pub async fn create_manual_monthly_item(
     service: State<'_, FinanceService>,
     input: ManualMonthlyItemInputDto,
@@ -439,11 +448,10 @@ pub fn calculate_budget_projection(
         projected_expenses: result.projected_expenses().decimal_string(),
         recurring_expenses: result.projected_expenses().decimal_string(),
         special_expenses: Amount::zero().decimal_string(),
-        loan_interest_expenses: Amount::zero().decimal_string(),
-        loan_interest_income: Amount::zero().decimal_string(),
-        loan_principal_due: Amount::zero().decimal_string(),
-        loan_principal_receivable: Amount::zero().decimal_string(),
-        projected_cash_net: result.projected_savings().decimal_string(),
+        loan_fee_expenses: Amount::zero().decimal_string(),
+        loan_fee_income: Amount::zero().decimal_string(),
+        loan_amount_due: Amount::zero().decimal_string(),
+        loan_amount_receivable: Amount::zero().decimal_string(),
         projected_savings: result.projected_savings().decimal_string(),
         projected_savings_rate_percent: result
             .projected_savings_rate()

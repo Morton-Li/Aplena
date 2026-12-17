@@ -189,6 +189,7 @@ async fn migration_creates_only_strict_core_tables_constraints_and_indexes() {
             (8, "loan advances".to_owned(), 1),
             (9, "exchange rate derivations".to_owned(), 1),
             (10, "loan interest".to_owned(), 1),
+            (11, "loan balances".to_owned(), 1),
         ]
     );
 
@@ -344,6 +345,10 @@ async fn current_schema_matches_the_frozen_pre_release_schema_after_public_migra
     .unwrap();
 
     sqlx::raw_sql(include_str!("../../migrations/0010_loan_interest.sql"))
+        .execute(&pre_release)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../migrations/0011_loan_balances.sql"))
         .execute(&pre_release)
         .await
         .unwrap();
@@ -546,6 +551,7 @@ async fn budget_specials_migration_preserves_schema_five_facts_and_defaults_auto
         include_str!("../../migrations/0008_loan_advances.sql"),
         include_str!("../../migrations/0009_exchange_rate_derivations.sql"),
         include_str!("../../migrations/0010_loan_interest.sql"),
+        include_str!("../../migrations/0011_loan_balances.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pool).await.unwrap();
     }
@@ -1667,6 +1673,42 @@ async fn plan_names_are_normalized_unique_and_currency_is_validated() {
 }
 
 #[tokio::test]
+async fn direct_plan_saves_check_converted_amounts_before_writing() {
+    let service = FinanceService::with_clock(
+        open_memory_database().await.unwrap(),
+        std::sync::Arc::new(super::clock::FixedClock("2026-11-30".parse().unwrap())),
+    )
+    .unwrap();
+    service
+        .save_settings(settings_input("CNY", false))
+        .await
+        .unwrap();
+    saved_rate(&service, "USD", "7").await;
+    let mut input = plan(
+        "年费",
+        "ESSENTIAL_EXPENSE",
+        "20000000000000000",
+        "USD",
+        12,
+        "PAYMENT",
+        "2026-12".parse().unwrap(),
+        None,
+    );
+    // The amortized share fits but the payment due in December does not.
+    let error = service.create_plan_item(input.clone()).await.unwrap_err();
+    assert_eq!(error.error_code, "AMOUNT_OUT_OF_RANGE");
+    assert!(service.list_plan_items().await.unwrap().is_empty());
+
+    input.recognition_mode = "AMORTIZED".into();
+    let saved = service.create_plan_item(input.clone()).await.unwrap();
+    input.id = Some(saved.id.clone());
+    input.period_months = 1;
+    let error = service.update_plan_item(input).await.unwrap_err();
+    assert_eq!(error.error_code, "AMOUNT_OUT_OF_RANGE");
+    assert_eq!(service.list_plan_items().await.unwrap(), vec![saved]);
+}
+
+#[tokio::test]
 async fn initialization_is_idempotent_concurrency_safe_and_requires_noncurrent_confirmation() {
     let service = test_service().await;
     let current = current_month();
@@ -2781,19 +2823,6 @@ async fn batched_rates_are_fresh_across_projection_preview_and_commit() {
     );
 }
 
-#[test]
-fn projection_keeps_aggregate_principal_wider_than_a_single_entry() {
-    let savings = pfcm_domain::SignedAmount::from_scaled_i64(101).unwrap();
-    assert_eq!(
-        super::service::projected_cash_net(savings, "184467440737095516.14", "0.01").unwrap(),
-        "-184467440737095515.12"
-    );
-    assert_eq!(
-        super::service::projected_cash_net(savings, "0.01", "184467440737095516.14").unwrap(),
-        "184467440737095517.14"
-    );
-}
-
 #[tokio::test]
 async fn projection_rounds_percentages_once_and_matches_month_analytics() {
     let service = FinanceService::with_clock(
@@ -2921,6 +2950,110 @@ async fn supplied_clock_controls_projection_and_cross_year_startup() {
 }
 
 #[tokio::test]
+async fn annual_category_items_read_only_matching_months_with_sources_and_signed_actuals() {
+    let service = test_service().await;
+    let category = "ESSENTIAL_EXPENSE";
+    let rule = service
+        .create_plan_item(plan(
+            "电费",
+            category,
+            "120",
+            "CNY",
+            1,
+            "AMORTIZED",
+            "2023-12".parse().unwrap(),
+            None,
+        ))
+        .await
+        .unwrap();
+    for month in ["2023-12", "2024-01", "2024-12", "2025-01"] {
+        service
+            .initialize_month(init(month.parse().unwrap()))
+            .await
+            .unwrap();
+    }
+    let january = service.list_monthly_items("2024-01".into()).await.unwrap();
+    for (effect, amount) in [("INCREASE", "10.25"), ("DECREASE", "12.00")] {
+        service
+            .create_actual_entry(
+                serde_json::from_value(serde_json::json!({
+                    "monthlyItemId": january[0].id, "occurredOn": "2024-01-25",
+                    "effect": effect, "amount": amount, "currency": "CNY",
+                    "exchangeRate": "1", "exchangeRateSource": "BASE_CURRENCY",
+                    "exchangeRateObservedOn": "2024-01-25"
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+    for code in [category, "DISCRETIONARY_BUDGET"] {
+        service
+            .create_manual_monthly_item(ManualMonthlyItemInputDto {
+                month: "2024-06".into(),
+                category: code.into(),
+                name: code.into(),
+                note: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    sqlx::query("PRAGMA query_only = ON")
+        .execute(service.test_store().await.pool())
+        .await
+        .unwrap();
+    let mut rows = service
+        .list_annual_category_items("2024".into(), category.into())
+        .await
+        .unwrap();
+    rows.sort_by_key(|item| item.month.clone());
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row.category == category));
+    assert_eq!(rows[0].id, january[0].id);
+    assert_eq!(rows[0].actual_amount.as_deref(), Some("-1.75"));
+    assert_eq!(rows[0].actual_entry_count, 2);
+    assert_eq!(rows[1].month, "2024-06");
+    assert!(!rows[1].has_plan_baseline);
+    assert_eq!(rows[1].source_plan_item_id, None);
+    assert_eq!(rows[2].month, "2024-12");
+    assert_eq!(rows[2].actual_amount, None);
+    for row in [&rows[0], &rows[2]] {
+        assert!(row.has_plan_baseline);
+        assert_eq!(row.source_plan_item_id.as_deref(), Some(rule.id.as_str()));
+        assert_eq!(row.planned_amount, "120.00");
+    }
+}
+
+#[tokio::test]
+async fn annual_category_items_validate_year_and_category() {
+    let service = test_service().await;
+    for year in ["0000", "123", "+123", "2024-01", "10000", "２０２４"] {
+        let error = service
+            .list_annual_category_items(year.into(), "FIXED_INCOME".into())
+            .await
+            .unwrap_err();
+        assert_eq!(error.error_code, "INVALID_YEAR_MONTH");
+        assert_eq!(error.field.as_deref(), Some("year"));
+    }
+    let error = service
+        .list_annual_category_items("2024".into(), "EXPENSE".into())
+        .await
+        .unwrap_err();
+    assert_eq!(error.error_code, "INVALID_CATEGORY");
+    assert_eq!(error.field.as_deref(), Some("category"));
+    for year in ["0001", "9999"] {
+        assert!(
+            service
+                .list_annual_category_items(year.into(), "FIXED_INCOME".into())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
 async fn batched_history_summaries_match_month_details_without_project_payloads() {
     let service = test_service().await;
     for index in 0..36 {
@@ -2960,6 +3093,7 @@ async fn batched_history_summaries_match_month_details_without_project_payloads(
             counterparty: "测试".into(),
             direction: "BORROWED".into(),
             principal: "500".into(),
+            initial_interest: None,
             started_on: "2022-12-01".into(),
             opening_only: false,
             note: None,

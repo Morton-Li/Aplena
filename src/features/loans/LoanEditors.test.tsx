@@ -15,7 +15,7 @@ function wrap(children: ReactNode) {
   return render(<QueryClientProvider client={client}>{children}</QueryClientProvider>);
 }
 const detail: LoanDetail = {
-  loan: { id: "loan", name: "住房贷款", counterparty: "银行", direction: "BORROWED", currency: "CNY", principal: "1000.00", total_principal: "1000.00", started_on: "2000-01-01", opening_only: true, archived: false, note: null, paid_principal: "0.00", remaining_principal: "1000.00", remaining_charges: "0.00", scheduled_remaining_principal: "0.00", plan_review_required: false, overdue_total: "0.00", next_due_on: null, status: "ACTIVE" },
+  loan: { id: "loan", name: "住房贷款", counterparty: "银行", direction: "BORROWED", currency: "CNY", principal: "1000.00", total_principal: "1000.00", started_on: "2000-01-01", opening_only: true, archived: false, note: null, initial_interest: "0.00", paid_amount: "0.00", remaining_principal: "1000.00", remaining_balance: "1000.00", remaining_fees: "0.00", scheduled_remaining_principal: "0.00", plan_review_required: false, overdue_total: "0.00", next_due_on: null, status: "ACTIVE" },
   installments: [], payments: [], advances: [], versions: [],
 };
 beforeEach(() => { vi.mocked(invoke).mockReset(); });
@@ -24,7 +24,7 @@ it("records, corrects and deletes a principal advance from the lending workspace
   let advance: LoanAdvance | null = null;
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     const balance = advance ? (1000 + Number(advance.principal)).toFixed(2) : "1000.00";
-    const loan = { ...detail.loan, direction: "LENT", total_principal: balance, remaining_principal: balance };
+    const loan = { ...detail.loan, direction: "LENT", total_principal: balance, remaining_principal: balance, remaining_balance: balance };
     switch (command) {
       case "list_loans": return [loan];
       case "get_loan": return { ...detail, loan, advances: advance ? [advance] : [] };
@@ -45,7 +45,7 @@ it("records, corrects and deletes a principal advance from the lending workspace
   const user = userEvent.setup();
   wrap(<MemoryRouter><LoansPage /></MemoryRouter>);
   await user.click(screen.getByRole("button", { name: "待他人归还" }));
-  await user.click(await screen.findByRole("button", { name: "本金与收付" }));
+  await user.click(await screen.findByRole("button", { name: "往来记录" }));
   await user.click(screen.getByRole("button", { name: "追加借出" }));
   const editor = within(screen.getByRole("dialog", { name: "追加借出" }));
   await user.type(editor.getByLabelText("追加本金（CNY）"), "200");
@@ -53,7 +53,7 @@ it("records, corrects and deletes a principal advance from the lending workspace
   await user.click(editor.getByRole("button", { name: "保存" }));
   const table = within(await screen.findByRole("table", { name: "借出与归还记录" }));
   const balance = within(screen.getByRole("region", { name: "借贷关键状态" }));
-  expect(balance.getByText("剩余本金").parentElement).toHaveTextContent("1,200.00");
+  expect(balance.getByText("待收本息").parentElement).toHaveTextContent("1,200.00");
   expect(invoke).toHaveBeenCalledWith("save_loan_advance", { input: expect.objectContaining({ loanId: detail.loan.id, occurredOn: "2000-02-12", principal: "200" }) });
 
   await user.click(table.getByRole("button", { name: "编辑" }));
@@ -63,13 +63,13 @@ it("records, corrects and deletes a principal advance from the lending workspace
   await user.clear(principal);
   await user.type(principal, "300");
   await user.click(edit.getByRole("button", { name: "保存" }));
-  await waitFor(() => expect(balance.getByText("剩余本金").parentElement).toHaveTextContent("1,300.00"));
+  await waitFor(() => expect(balance.getByText("待收本息").parentElement).toHaveTextContent("1,300.00"));
   expect(invoke).toHaveBeenCalledWith("save_loan_advance", { input: expect.objectContaining({ expectedUpdatedAt: "revision", principal: "300" }) });
 
   await user.click(table.getByRole("button", { name: "删除" }));
   await user.click(within(screen.getByRole("dialog", { name: "删除这笔追加记录？" })).getByRole("button", { name: "确认删除" }));
   expect(await screen.findByText("还没有借出或归还记录。")).toBeInTheDocument();
-  expect(balance.getByText("剩余本金").parentElement).toHaveTextContent("1,000.00");
+  expect(balance.getByText("待收本息").parentElement).toHaveTextContent("1,000.00");
   expect(invoke).toHaveBeenCalledWith("delete_loan_advance", { input: { id: expect.any(String), expectedUpdatedAt: "revision" } });
 });
 
@@ -95,7 +95,7 @@ it("keeps a new advance attached to its original loan after history navigation",
   await screen.findByRole("heading", { name: otherLoan.name });
   await user.click(screen.getByRole("button", { name: new RegExp(detail.loan.name) }));
   await screen.findByRole("heading", { name: detail.loan.name });
-  await user.click(screen.getByRole("button", { name: "本金与收付" }));
+  await user.click(screen.getByRole("button", { name: "往来记录" }));
   await user.click(screen.getByRole("button", { name: "追加借入" }));
   const editor = within(screen.getByRole("dialog", { name: "追加借入" }));
   await user.type(editor.getByLabelText("追加本金（CNY）"), "200");
@@ -118,32 +118,53 @@ it("creates a loan in either direction from an opening balance without a fake re
   await user.type(screen.getByLabelText("名称"), "借给张三");
   await user.type(screen.getByLabelText("借款人"), "张三");
   await user.type(screen.getByLabelText(/期初剩余本金/), "1000.00");
-  fireEvent.change(screen.getByLabelText("开始跟踪日期"), { target: { value: "2000-01-01" } });
+  await user.type(screen.getByLabelText("已计利息（CNY）"), "100");
+  expect(screen.getByRole("status")).toHaveTextContent("起始本息 ¥ 1,100.00");
+  fireEvent.change(screen.getByLabelText(/开始跟踪日期/), { target: { value: "2000-01-01" } });
   await user.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(saved).toHaveBeenCalledOnce());
-  expect(invoke).toHaveBeenCalledExactlyOnceWith("create_loan", { input: expect.objectContaining({ direction: "LENT", openingOnly: true, principal: "1000.00", startedOn: "2000-01-01" }) });
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("create_loan", { input: expect.objectContaining({ direction: "LENT", openingOnly: true, principal: "1000.00", initialInterest: "100", startedOn: "2000-01-01" }) });
 });
 
-it("sends the selected schedule frequency and requires a new preview after editing principal", async () => {
+it("saves the selected frequency in one submission with the matching schedule revision", async () => {
   const user = userEvent.setup();
-  vi.mocked(invoke).mockResolvedValue({ principal_to_schedule: "1000.00", preserved_count: 0, preview_revision: "reviewed-plan", rows: [{ due_on: "2028-01-31", principal: "1000.00", interest: "0.00", fees: "0.00" }] });
-  wrap(<LoanScheduleEditor detail={detail} onClose={vi.fn()} onSaved={vi.fn()} />);
-  expect(screen.getByRole("button", { name: "保存计划" })).toBeDisabled();
+  const saved = vi.fn().mockResolvedValue(undefined);
+  vi.mocked(invoke).mockResolvedValueOnce({ preview_revision: "plan" }).mockResolvedValueOnce(undefined);
+  wrap(<LoanScheduleEditor detail={detail} onClose={vi.fn()} onSaved={saved} />);
+  expect(screen.queryByRole("button", { name: /预览/ })).not.toBeInTheDocument();
   await user.click(screen.getByRole("combobox", { name: "周期单位" }));
   await user.click(screen.getByRole("option", { name: "季度" }));
   fireEvent.change(screen.getByLabelText("首次还款日"), { target: { value: "2028-01-31" } });
-  await user.click(screen.getByRole("button", { name: "预览并核对" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "保存计划" })).toBeEnabled());
-  expect(invoke).toHaveBeenCalledWith("preview_loan_schedule", { input: expect.objectContaining({ frequency: "QUARTER", firstDate: "2028-01-31" }) });
-  await user.click(screen.getByRole("button", { name: "在此结果上手动调整本金、利息或日期" }));
-  await user.click(screen.getByRole("button", { name: "预览并核对" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "保存计划" })).toBeEnabled());
-  fireEvent.change(screen.getByLabelText("第1期本金"), { target: { value: "900.00" } });
-  expect(screen.getByRole("button", { name: "保存计划" })).toBeDisabled();
-  expect(screen.getByLabelText("第1期本金")).toHaveValue("900.00");
+  await user.click(screen.getByRole("button", { name: "保存计划" }));
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(invoke).toHaveBeenCalledTimes(2);
+  const values = { frequency: "QUARTER", firstDate: "2028-01-31" };
+  expect(invoke).toHaveBeenNthCalledWith(1, "preview_loan_schedule", { input: expect.objectContaining(values) });
+  expect(invoke).toHaveBeenNthCalledWith(2, "save_loan_schedule", { input: expect.objectContaining({ ...values, expectedPreviewRevision: "plan" }) });
 });
 
-it("requires an explicit preview before replacing overdue unpaid installments", async () => {
+it("can adjust generated installments without saving, then saves the edited rows with a fresh revision", async () => {
+  const user = userEvent.setup();
+  const row = { due_on: "2028-01-31", principal: "1000.00", interest: "0.00", fees: "0.00" };
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ preview_revision: "generated", rows: [row] })
+    .mockResolvedValueOnce({ preview_revision: "edited" })
+    .mockResolvedValueOnce(undefined);
+  const saved = vi.fn().mockResolvedValue(undefined);
+  wrap(<LoanScheduleEditor detail={detail} onClose={vi.fn()} onSaved={saved} />);
+  await user.click(screen.getByRole("button", { name: "手动调整分期" }));
+  expect(await screen.findByLabelText("第1期本金")).toHaveValue("1000.00");
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(saved).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("第1期利息"), { target: { value: "100.00" } });
+  await user.click(screen.getByRole("button", { name: "保存计划" }));
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(invoke).toHaveBeenLastCalledWith("save_loan_schedule", { input: expect.objectContaining({
+    method: "MANUAL", rows: [{ ...row, interest: "100.00" }], expectedPreviewRevision: "edited",
+  }) });
+});
+
+it("requires explicit consent before replacing overdue unpaid installments", async () => {
   const user = userEvent.setup();
   const existing: LoanDetail = { ...detail, installments: [{
     id: "overdue", version_id: "version", position: 1, due_on: "2000-02-12",
@@ -166,16 +187,13 @@ it("requires an explicit preview before replacing overdue unpaid installments", 
   const saved = vi.fn().mockResolvedValue(undefined);
   wrap(<LoanScheduleEditor detail={existing} onClose={vi.fn()} onSaved={saved} />);
   const save = screen.getByRole("button", { name: "保存计划" });
-  const check = screen.getByRole("button", { name: "预览并核对" });
-  await user.click(check);
+  await user.click(save);
   const optIn = await screen.findByRole("checkbox", { name: "更正逾期未清偿期次" });
   expect(optIn).not.toBeChecked();
-  expect(save).toBeDisabled();
+  expect(invoke).not.toHaveBeenCalledWith("save_loan_schedule", expect.anything());
   await user.click(optIn);
   expect(screen.getByLabelText("第1期利息")).toHaveValue("15.00");
   fireEvent.change(screen.getByLabelText("第1期本金"), { target: { value: "1000.00" } });
-  await user.click(check);
-  expect(await screen.findByRole("status")).toHaveTextContent("替换 1 个逾期未清偿期次");
   await user.click(save);
   await waitFor(() => expect(saved).toHaveBeenCalledOnce());
   expect(invoke).toHaveBeenCalledWith("save_loan_schedule", {
@@ -186,23 +204,56 @@ it("requires an explicit preview before replacing overdue unpaid installments", 
   });
 });
 
-it("previews allocations before saving a payment and keeps a rejected draft", async () => {
+const scheduled: LoanDetail = { ...detail, loan: { ...detail.loan, remaining_balance: "1010.00", remaining_fees: "3.00" }, installments: [{
+  id: "first", version_id: "v1", position: 1, due_on: "2000-02-01",
+  principal: "1000.00", interest: "10.00", fees: "3.00",
+  paid_principal: "0.00", paid_interest: "0.00", paid_fees: "0.00",
+  remaining_principal: "1000.00", remaining_interest: "10.00", remaining_fees: "3.00",
+  remaining_total: "1013.00", state: "OVERDUE", superseded: false,
+}] };
+
+it.each(["1010.00", "0.00"])("fills all remaining fees when settling a balance of %s", async (balance) => {
   const user = userEvent.setup();
-  vi.mocked(invoke).mockImplementation(async (command) => {
-    if (command === "preview_loan_payment") return [{ installmentId: null, principal: "100.00", interest: "10.00", fees: "0.00" }];
-    throw { error_code: "LOAN_PRINCIPAL_OVERPAYMENT", message_key: "error.loan_principal_overpayment" };
-  });
+  const loan = { ...scheduled.loan, remaining_balance: balance };
+  const saved = vi.fn().mockResolvedValue(undefined);
+  const rows = [{ installmentId: "first", amount: balance, fees: "3.00" }];
+  vi.mocked(invoke).mockResolvedValueOnce(rows).mockResolvedValueOnce(undefined);
+  wrap(<LoanPaymentEditor detail={{ ...scheduled, loan }} onClose={vi.fn()} onSaved={saved} />);
+  await user.click(screen.getByRole("button", { name: "全部还清" }));
+  expect(screen.getByLabelText("还款金额（CNY）")).toHaveValue(balance);
+  expect(screen.getByLabelText("额外费用（CNY）")).toHaveValue("3.00");
+  expect(screen.queryByRole("button", { name: /预览/ })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "保存还款" }));
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  const values = { amount: balance, fees: "3.00" };
+  expect(invoke).toHaveBeenNthCalledWith(1, "preview_loan_payment", { input: expect.objectContaining({ ...values, allocations: [] }) });
+  expect(invoke).toHaveBeenNthCalledWith(2, "save_loan_payment", { input: expect.objectContaining({ ...values, allocations: rows }) });
+});
+
+it("fills one installment with a combined amount and keeps a rejected draft", async () => {
+  const user = userEvent.setup();
+  vi.mocked(invoke).mockRejectedValueOnce({ error_code: "LOAN_PRINCIPAL_OVERPAYMENT", message_key: "error.loan_principal_overpayment" }).mockResolvedValueOnce(undefined);
   const saved = vi.fn();
-  wrap(<LoanPaymentEditor detail={detail} onClose={vi.fn()} onSaved={saved} />);
-  expect(screen.getByRole("button", { name: "保存实际收付" })).toBeDisabled();
-  fireEvent.change(screen.getByLabelText("本金（CNY）"), { target: { value: "100.00" } });
-  fireEvent.change(screen.getByLabelText("利息（CNY）"), { target: { value: "10.00" } });
-  await user.click(screen.getByRole("button", { name: "预览分配" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "保存实际收付" })).toBeEnabled());
-  await user.click(screen.getByRole("button", { name: "保存实际收付" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("剩余本金低于零");
-  expect(screen.getByLabelText("本金（CNY）")).toHaveValue("100.00");
+  wrap(<LoanPaymentEditor detail={scheduled} onClose={vi.fn()} onSaved={saved} />);
+  const save = screen.getByRole("button", { name: "保存还款" });
+  expect(save).toBeDisabled();
+  await user.click(screen.getByRole("combobox", { name: "按期次填入金额" }));
+  await user.click(screen.getByRole("option", { name: /第1期/ }));
+  expect(screen.getByLabelText("还款金额（CNY）")).toHaveValue("1010.00");
+  expect(screen.getByLabelText("额外费用（CNY）")).toHaveValue("3.00");
+  expect(screen.getByLabelText("第1条分配本息")).toHaveValue("1010.00");
+  await user.click(save);
+  expect(await screen.findByRole("alert")).toHaveTextContent("超过当时的本息余额");
+  expect(screen.getByLabelText("还款金额（CNY）")).toHaveValue("1010.00");
   expect(saved).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("发生日期"), { target: { value: "2000-02-02" } });
+  fireEvent.change(screen.getByLabelText("还款金额（CNY）"), { target: { value: "900" } });
+  await user.click(save);
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(invoke).toHaveBeenLastCalledWith("save_loan_payment", { input: expect.objectContaining({
+    occurredOn: "2000-02-02", amount: "900", allocations: [{ installmentId: "first", amount: "900", fees: "3.00" }],
+  }) });
 });
 
 it("omits settled future installments from manual edits and ignores a hidden calculator rate", async () => {
@@ -223,14 +274,14 @@ it("omits settled future installments from manual edits and ignores a hidden cal
   await user.click(screen.getByRole("option", { name: "手动逐期指定" }));
   expect(screen.getByLabelText("第1期本金")).toHaveValue("750.00");
   expect(screen.queryByLabelText("第2期本金")).not.toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "预览并核对" }));
-  await waitFor(() => expect(invoke).toHaveBeenCalledWith("preview_loan_schedule", { input: expect.objectContaining({
-    method: "MANUAL", periodRatePercent: "0", rows: [{ due_on: "2099-12-02", principal: "750.00", interest: "0.00", fees: "0.00" }],
+  await user.click(screen.getByRole("button", { name: "保存计划" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("save_loan_schedule", { input: expect.objectContaining({
+    method: "MANUAL", periodRatePercent: "0", expectedPreviewRevision: "reviewed-plan", rows: [{ due_on: "2099-12-02", principal: "750.00", interest: "0.00", fees: "0.00" }],
   }) }));
 });
 
 it.each([
-  ["按剩余本金单利", "日", "SIMPLE", "DAY"],
+  ["按余额单利", "日", "SIMPLE", "DAY"],
   ["按周期复利", "季度", "COMPOUND", "QUARTER"],
   ["每周期固定利息", "年", "FIXED", "YEAR"],
 ] as const)("saves optional %s settings from edit metadata", async (modeLabel, frequencyLabel, mode, frequency) => {
@@ -240,7 +291,7 @@ it.each([
   wrap(<LoanEditor loan={detail.loan} currency="CNY" direction="BORROWED" onClose={vi.fn()} onSaved={saved} />);
   expect(screen.queryByText(/本金、方向与起始日期保留为建档事实/)).not.toBeInTheDocument();
   expect(screen.queryByRole("combobox", { name: "计息模式" })).not.toBeInTheDocument();
-  await user.click(screen.getByRole("checkbox", { name: "启用实际利息估算（可选）" }));
+  await user.click(screen.getByRole("checkbox", { name: "启用计息" }));
   await user.click(screen.getByRole("combobox", { name: "计息模式" }));
   await user.click(screen.getByRole("option", { name: modeLabel }));
   await user.click(screen.getByRole("combobox", { name: "计息周期" }));
@@ -259,40 +310,46 @@ it("restores interest settings and explicitly disables them without rewriting ac
   const loan = { ...detail.loan, interest: { mode: "COMPOUND" as const, frequency: "MONTH" as const, ratePercent: "1.2", fixedAmount: "0.00", startedOn: "2000-02-01" } };
   vi.mocked(invoke).mockResolvedValue(undefined);
   wrap(<LoanEditor loan={loan} currency="CNY" direction="BORROWED" onClose={vi.fn()} onSaved={vi.fn().mockResolvedValue(undefined)} />);
-  expect(screen.getByRole("checkbox", { name: "启用实际利息估算（可选）" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "启用计息" })).toBeChecked();
   expect(screen.getByRole("combobox", { name: "计息模式" })).toHaveTextContent("按周期复利");
   expect(screen.getByLabelText(/利率（%）/)).toHaveValue(1.2);
   expect(screen.getByLabelText("起息日期")).toHaveValue("2000-02-01");
-  await user.click(screen.getByRole("checkbox", { name: "启用实际利息估算（可选）" }));
+  await user.click(screen.getByRole("checkbox", { name: "启用计息" }));
   await user.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledExactlyOnceWith("update_loan_metadata", { input: expect.objectContaining({ interest: { rule: null } }) }));
 });
 
-it.each(["BORROWED", "LENT"] as const)("calculates %s interest excluding the edited payment and requires a fresh allocation preview", async (direction) => {
+it.each(["BORROWED", "LENT"] as const)("records one %s amount against the combined balance without charging the interest again", async (direction) => {
   const user = userEvent.setup();
-  const existing: LoanDetail = { ...detail, loan: { ...detail.loan, direction, interest: { mode: "SIMPLE", frequency: "MONTH", ratePercent: "1", fixedAmount: "0", startedOn: "2000-01-01" } } };
-  const payment = { id: "payment", occurred_on: "2000-02-01", principal: "100", interest: "2", fees: "0", total: "102", note: null, updated_at: "revision", allocations: [{ installmentId: null, principal: "100", interest: "2", fees: "0" }] };
-  vi.mocked(invoke).mockResolvedValue({ as_of: "2000-02-01", accrued_interest: "10.00", paid_interest: "3.00", remaining_interest: "7.00", overpaid_interest: "0.00" });
-  wrap(<LoanPaymentEditor detail={existing} payment={payment} onClose={vi.fn()} onSaved={vi.fn()} />);
-  expect(screen.getByRole("button", { name: "保存实际收付" })).toBeEnabled();
-  await user.click(screen.getByRole("button", { name: "计算并填入利息" }));
-  await waitFor(() => expect(screen.getByLabelText("利息（CNY）")).toHaveValue("7.00"));
-  expect(invoke).toHaveBeenCalledExactlyOnceWith("preview_loan_interest", { input: { loanId: "loan", asOf: "2000-02-01", excludePaymentId: "payment" } });
-  expect(screen.getByRole("button", { name: "保存实际收付" })).toBeDisabled();
-  expect(screen.getByRole("status")).toHaveTextContent(direction === "BORROWED" ? "待付 ¥ 7.00" : "待收 ¥ 7.00");
-  fireEvent.change(screen.getByLabelText("实际发生日期"), { target: { value: "2000-02-02" } });
-  expect(screen.queryByRole("status")).not.toBeInTheDocument();
-  vi.mocked(invoke).mockRejectedValue({ error_code: "LOAN_INTEREST_CALCULATION_FAILED", message_key: "error.loan_interest_calculation_failed" });
-  await user.click(screen.getByRole("button", { name: "计算并填入利息" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("利息超出可计算范围");
-  expect(screen.getByLabelText("利息（CNY）")).toHaveValue("7.00");
+  const existing: LoanDetail = { ...detail, loan: { ...detail.loan, direction, principal: "5000.00", total_principal: "5000.00", remaining_principal: "5000.00", remaining_balance: "5100.00", interest: { mode: "SIMPLE", frequency: "MONTH", ratePercent: "2", fixedAmount: "0", startedOn: "2000-01-01" } } };
+  vi.mocked(invoke).mockResolvedValue(undefined);
+  const saved = vi.fn().mockResolvedValue(undefined);
+  wrap(<LoanPaymentEditor detail={existing} onClose={vi.fn()} onSaved={saved} />);
+  const action = direction === "BORROWED" ? "还款" : "回款";
+  expect(screen.queryByRole("button", { name: "计算并填入利息" })).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("利息（CNY）")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "预览分配" })).not.toBeInTheDocument();
+  const field = screen.getByLabelText(action + "金额（CNY）");
+  await user.click(screen.getByRole("button", { name: direction === "BORROWED" ? "全部还清" : "全部收回" }));
+  expect(field).toHaveValue("5100.00");
+  await user.clear(field);
+  await user.type(field, "1000");
+  expect(screen.getByRole("status")).toHaveTextContent(action + "后剩余 ¥ 4,100.00");
+  await user.type(screen.getByLabelText("额外费用（CNY）"), "0.01");
+  expect(screen.getByRole("status")).toHaveTextContent("¥ 1,000.01");
+  expect(screen.getByRole("status")).toHaveTextContent("¥ 4,100.00");
+  await user.click(screen.getByRole("button", { name: "保存" + action }));
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("save_loan_payment", { input: expect.objectContaining({
+    amount: "1000", fees: "0.01", loanId: "loan", allocations: [{ installmentId: null, amount: "1000", fees: "0.01" }],
+  }) });
 });
 
 it.each(["BORROWED", "LENT"] as const)("combines %s advances and repayments chronologically and routes payment edits and deletion correctly", async (direction) => {
   const user = userEvent.setup();
   const loan = { ...detail.loan, direction };
   const advance = { id: "advance", occurred_on: "2000-02-10", principal: "200", note: "追加", updated_at: "advance-revision" };
-  const payment = { id: "payment", occurred_on: "2000-03-10", principal: "100", interest: "5", fees: "1", total: "106", note: "归还备注", updated_at: "payment-revision", allocations: [] };
+  const payment = { id: "payment", occurred_on: "2000-03-10", amount: "105", fees: "1", total: "106", merged_payment: true, note: "归还备注", updated_at: "payment-revision", allocations: [] };
   let payments = [payment];
   vi.mocked(invoke).mockImplementation(async (command) => {
     switch (command) {
@@ -307,7 +364,7 @@ it.each(["BORROWED", "LENT"] as const)("combines %s advances and repayments chro
   });
   wrap(<MemoryRouter><LoansPage /></MemoryRouter>);
   await user.click(screen.getByRole("button", { name: direction === "BORROWED" ? "我需偿还" : "待他人归还" }));
-  await user.click(await screen.findByRole("button", { name: "本金与收付" }));
+  await user.click(await screen.findByRole("button", { name: "往来记录" }));
   const table = within(await screen.findByRole("table", { name: direction === "BORROWED" ? "借入与偿还记录" : "借出与归还记录" }));
   const rows = table.getAllByRole("row");
   expect(rows).toHaveLength(3);
@@ -316,8 +373,8 @@ it.each(["BORROWED", "LENT"] as const)("combines %s advances and repayments chro
   expect(rows[2]).toHaveTextContent(direction === "BORROWED" ? "追加借入" : "追加借出");
   await user.click(within(rows[1]).getByRole("button", { name: "编辑" }));
   const editor = within(screen.getByRole("dialog", { name: direction === "BORROWED" ? "编辑还款" : "编辑回款" }));
-  expect(editor.getByLabelText("本金（CNY）")).toHaveValue("100");
-  expect(editor.getByLabelText("利息（CNY）")).toHaveValue("5");
+  expect(editor.getByLabelText(direction === "BORROWED" ? "还款金额（CNY）" : "回款金额（CNY）")).toHaveValue("105");
+  expect(editor.getByLabelText("额外费用（CNY）")).toHaveValue("1");
   await user.click(editor.getByRole("button", { name: "取消" }));
   await user.click(within(rows[1]).getByRole("button", { name: "删除" }));
   await user.click(within(screen.getByRole("dialog", { name: "删除这笔实际收付？" })).getByRole("button", { name: "确认删除" }));
@@ -363,24 +420,24 @@ it("edits 360 installments without rendering every allocation", () => {
     paid_principal: "0.00", paid_interest: "0.00", paid_fees: "0.00", state: "PENDING", superseded: false,
   }));
   const payment = {
-    id: "payment", occurred_on: "2000-02-01", principal: "360.00", interest: "0", fees: "0",
+    id: "payment", occurred_on: "2000-02-01", amount: "360.00", merged_payment: true, fees: "0",
     total: "360.00", note: null, updated_at: "revision",
-    allocations: installments.map(({ id }) => ({ installmentId: id, principal: "1.00", interest: "0", fees: "0" })),
+    allocations: installments.map(({ id }) => ({ installmentId: id, amount: "1.00", fees: "0" })),
   };
   wrap(<LoanPaymentEditor detail={{ ...detail, installments }} payment={payment} onClose={vi.fn()} onSaved={vi.fn()} />);
   expect(screen.getAllByText("移除")).toHaveLength(20);
-  expect(screen.queryByLabelText("第21条分配本金")).not.toBeInTheDocument();
-  fireEvent.change(screen.getByLabelText("第1条分配本金"), { target: { value: "0.99" } });
-  expect(screen.getByRole("alert")).toHaveTextContent("本金已分配 359.99");
+  expect(screen.queryByLabelText("第21条分配本息")).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("第1条分配本息"), { target: { value: "0.99" } });
+  expect(screen.getByRole("alert")).toHaveTextContent("本息已分配 359.99");
   fireEvent.click(screen.getByText("下一页"));
-  expect(screen.getByLabelText("第21条分配本金")).toHaveValue("1.00");
-  fireEvent.change(screen.getByLabelText("第21条分配本金"), { target: { value: "1.01" } });
+  expect(screen.getByLabelText("第21条分配本息")).toHaveValue("1.00");
+  fireEvent.change(screen.getByLabelText("第21条分配本息"), { target: { value: "1.01" } });
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   fireEvent.click(screen.getByText("添加分配"));
-  expect(screen.getByLabelText("第361条分配本金")).toHaveValue("0.00");
+  expect(screen.getByLabelText("第361条分配本息")).toHaveValue("0.00");
   fireEvent.click(screen.getByText("移除"));
-  expect(screen.getByLabelText("第360条分配本金")).toHaveValue("1.00");
-  expect(screen.getByText("保存实际收付")).toBeEnabled();
+  expect(screen.getByLabelText("第360条分配本息")).toHaveValue("1.00");
+  expect(screen.getByText("保存还款")).toBeEnabled();
 });
 
 it("requires a fresh revision after an ordinary schedule changes without discarding the draft", async () => {
@@ -393,17 +450,12 @@ it("requires a fresh revision after an ordinary schedule changes without discard
     .mockResolvedValueOnce(undefined);
   const saved = vi.fn().mockResolvedValue(undefined);
   wrap(<LoanScheduleEditor detail={detail} onClose={vi.fn()} onSaved={saved} />);
-  const check = screen.getByRole("button", { name: "预览并核对" });
   const save = screen.getByRole("button", { name: "保存计划" });
   await user.type(screen.getByLabelText("变更说明（可选）"), "调整日期");
-  await user.click(check);
-  await waitFor(() => expect(save).toBeEnabled());
   await user.click(save);
-  expect(await screen.findByRole("alert")).toHaveTextContent("重新预览");
-  expect(save).toBeDisabled();
+  expect(await screen.findByRole("alert")).toHaveTextContent("日期或借贷记录已变更");
+  expect(invoke).toHaveBeenCalledTimes(2);
   expect(screen.getByLabelText("变更说明（可选）")).toHaveValue("调整日期");
-  await user.click(check);
-  await waitFor(() => expect(save).toBeEnabled());
   await user.click(save);
   await waitFor(() => expect(saved).toHaveBeenCalledOnce());
   expect(invoke).toHaveBeenLastCalledWith("save_loan_schedule", {
@@ -411,31 +463,73 @@ it("requires a fresh revision after an ordinary schedule changes without discard
   });
 });
 
+it("stops before writing when the server omits the schedule revision", async () => {
+  const user = userEvent.setup();
+  vi.mocked(invoke).mockResolvedValue({ rows: [] });
+  const saved = vi.fn();
+  wrap(<LoanScheduleEditor detail={detail} onClose={vi.fn()} onSaved={saved} />);
+  const field = screen.getByLabelText("变更说明（可选）");
+  await user.type(field, "延长");
+  fireEvent.submit(field.closest("form")!);
+  expect(await screen.findByRole("alert")).toHaveTextContent("未获取到计划版本");
+  expect(screen.getByLabelText("变更说明（可选）")).toHaveValue("延长");
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(saved).not.toHaveBeenCalled();
+});
+
+it("holds the save lock while allocating a scheduled receipt and keeps a failed draft", async () => {
+  const user = userEvent.setup();
+  const rows = [{ installmentId: "first", amount: "152.00", fees: "0.00" }];
+  let finish!: () => void;
+  vi.mocked(invoke)
+    .mockRejectedValueOnce({ error_code: "LOAN_PRINCIPAL_OVERPAYMENT", message_key: "error.loan_principal_overpayment" })
+    .mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve(rows); }))
+    .mockResolvedValueOnce(undefined);
+  const saved = vi.fn().mockResolvedValue(undefined);
+  const loan = { ...scheduled.loan, direction: "LENT" as const };
+  wrap(<LoanPaymentEditor detail={{ ...scheduled, loan }} onClose={vi.fn()} onSaved={saved} />);
+  const field = screen.getByLabelText("回款金额（CNY）");
+  await user.type(field, "152");
+  fireEvent.submit(field.closest("form")!);
+  expect(await screen.findByRole("alert")).toHaveTextContent("超过当时的本息余额");
+  expect(field).toHaveValue("152");
+  expect(invoke).toHaveBeenCalledOnce();
+  await user.click(screen.getByRole("button", { name: "保存回款" }));
+  expect(await screen.findByRole("button", { name: "保存中…" })).toBeDisabled();
+  fireEvent.submit(field.closest("form")!);
+  finish();
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(invoke).toHaveBeenCalledTimes(3);
+  expect(invoke).toHaveBeenLastCalledWith("save_loan_payment", { input: expect.objectContaining({ allocations: rows, amount: "152" }) });
+});
+
 it("validates each amount separately and never turns a cleared allocation into an automatic payment", async () => {
   const user = userEvent.setup();
-  const rows = [{ installmentId: null, principal: "150.00", interest: "2.00", fees: "3.00" }];
+  const rows = [{ installmentId: "first", amount: "152.00", fees: "3.00" }];
   vi.mocked(invoke).mockImplementation(async (command) => {
     if (command === "preview_loan_payment") return rows;
     if (command === "save_loan_payment") return;
     throw new Error(command);
   });
   const saved = vi.fn().mockResolvedValue(undefined);
-  wrap(<LoanPaymentEditor detail={detail} onClose={vi.fn()} onSaved={saved} />);
-  for (const [label, value] of [["本金", "150"], ["利息", "2"], ["费用", "3"]]) {
+  wrap(<LoanPaymentEditor detail={scheduled} onClose={vi.fn()} onSaved={saved} />);
+  for (const [label, value] of [["还款金额", "152"], ["额外费用", "3"]]) {
     fireEvent.change(screen.getByLabelText(label + "（CNY）"), { target: { value } });
   }
-  const check = screen.getByRole("button", { name: "预览分配" });
-  const save = screen.getByRole("button", { name: "保存实际收付" });
-  await user.click(check);
+  const save = screen.getByRole("button", { name: "保存还款" });
+  await user.click(screen.getByRole("button", { name: "手动分配" }));
   await waitFor(() => expect(save).toBeEnabled());
-  fireEvent.change(screen.getByLabelText("第1条分配利息"), { target: { value: "3" } });
-  fireEvent.change(screen.getByLabelText("第1条分配费用"), { target: { value: "2" } });
-  expect(screen.getByRole("alert")).toHaveTextContent("利息已分配 3.00");
-  expect(screen.getByRole("alert")).toHaveTextContent("费用已分配 2.00");
+  fireEvent.change(screen.getByLabelText("第1条分配本息"), { target: { value: "153" } });
+  fireEvent.change(screen.getByLabelText("第1条分配额外费用"), { target: { value: "2" } });
+  expect(screen.getByRole("alert")).toHaveTextContent("本息已分配 153.00");
+  expect(screen.getByRole("alert")).toHaveTextContent("额外费用已分配 2.00");
   expect(save).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "移除" }));
   expect(screen.getByRole("alert")).toHaveTextContent("分配已清空");
-  expect(check).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "全部还清" }));
+  expect(save).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("还款金额（CNY）"), { target: { value: "152" } });
+  fireEvent.change(screen.getByLabelText("发生日期"), { target: { value: "2000-02-02" } });
   expect(save).toBeDisabled();
   await user.click(save);
   expect(invoke).toHaveBeenCalledTimes(1);
@@ -473,15 +567,15 @@ it("opens a linked archived loan, then keeps details and actions inside the filt
   await user.click(screen.getByRole("option", { name: "未归档" }));
   await screen.findByRole("heading", { name: "车辆分期" });
   await user.click(screen.getByRole("button", { name: /装修借款/ }));
-  await user.click(await screen.findByRole("button", { name: "本金与收付" }));
-  expect(screen.getByText(/期初剩余本金 .*不计入现金流/)).toBeInTheDocument();
+  await user.click(await screen.findByRole("button", { name: "往来记录" }));
+  expect(screen.getByText(/期初余额 .*不计入现金流/)).toBeInTheDocument();
   expect(screen.queryByText("首次借出")).not.toBeInTheDocument();
   const search = screen.getByRole("searchbox", { name: "搜索借贷" });
   await user.type(search, "车辆");
   await screen.findByRole("heading", { name: "车辆分期" });
   expect(screen.queryByRole("heading", { name: "装修借款" })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: /车辆分期/ })).toHaveAttribute("aria-pressed", "true");
-  await user.click(screen.getByRole("button", { name: "本金与收付" }));
+  await user.click(screen.getByRole("button", { name: "往来记录" }));
   const row = screen.getByRole("row", { name: /首次借出/ });
   expect(row).toHaveTextContent("1,000.00");
   expect(within(row).queryByRole("button")).not.toBeInTheDocument();

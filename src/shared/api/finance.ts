@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
-import type { AppError, DomainContract, Invoke } from "./domain";
+import type { AppError, Invoke } from "./domain";
 
 export interface Settings {
   base_currency: string;
@@ -83,16 +83,6 @@ export interface MonthlyItem {
   note: string | null;
   created_at: string;
   updated_at: string;
-}
-
-export interface PlanPreview {
-  effective: boolean;
-  recognized_in_target_month: boolean;
-  monthly_equivalent: string | null;
-  recognized_amount: string | null;
-  scheduled_date: string | null;
-  next_automatic_date: string | null;
-  base_currency: string;
 }
 
 export interface ActualEntryInput {
@@ -256,11 +246,10 @@ export interface BudgetProjection {
   projected_expenses: string;
   recurring_expenses?: string;
   special_expenses?: string;
-  loan_interest_expenses?: string;
-  loan_interest_income?: string;
-  loan_principal_due?: string;
-  loan_principal_receivable?: string;
-  projected_cash_net?: string;
+  loan_fee_expenses?: string;
+  loan_fee_income?: string;
+  loan_amount_due?: string;
+  loan_amount_receivable?: string;
   projected_savings: string;
   projected_savings_rate_percent: string | null;
   fixed_commitment_ratio_percent: string | null;
@@ -279,6 +268,8 @@ export const queryKeys = {
   monthAnalytics: (month: string) => ["month-analytics", month] as const,
   historyAnalytics: ["history-analytics"] as const,
   historySummary: ["history-summary"] as const,
+  annualCategoryItems: (...scope: [] | [year: string, category?: string]) =>
+    ["annual-category-items", ...scope] as const,
   budgetProjection: ["budget-projection"] as const,
   monthPreview: (month: string, overrides: RateOverrideInput[] = []) =>
     ["month-preview", month, overrides] as const,
@@ -355,44 +346,6 @@ export function stopPlanItem(
 
 export function deletePlanItem(id: string, invokeCommand: Invoke = invoke): Promise<void> {
   return invokeCommand<void>("delete_plan_item", { id });
-}
-
-export function previewPlanItem(
-  contract: DomainContract,
-  settings: Settings,
-  rates: ExchangeRate[],
-  targetMonth: string,
-  { automaticFirstDate, ...planItem }: PlanItemInput & { automaticFirstDate?: string },
-  invokeCommand: Invoke = invoke,
-): Promise<PlanPreview> {
-  const rate = rates.find((candidate) => candidate.currency === planItem.currency);
-  if (!rate) {
-    return Promise.reject({
-      error_code: "MISSING_EXCHANGE_RATE",
-      field: "currency",
-      message_key: "error.missing_exchange_rate",
-      params: { currency: planItem.currency },
-    } satisfies AppError);
-  }
-  if (!contract.categories.some((category) => category.code === planItem.category)) {
-    return Promise.reject({
-      error_code: "INVALID_CATEGORY",
-      field: "category",
-      message_key: "error.invalid_category",
-    } satisfies AppError);
-  }
-  return invokeCommand<PlanPreview>("preview_plan_item", {
-    request: {
-      targetMonth,
-      planItem,
-      automaticFirstDate,
-      exchangeRate: {
-        sourceCurrency: rate.currency,
-        baseCurrency: settings.base_currency,
-        rate: rate.rate,
-      },
-    },
-  });
 }
 
 export function listMonthlyItems(
@@ -500,4 +453,12 @@ export function getBudgetProjection(
 
 export function getHistorySummary(invokeCommand: Invoke = invoke): Promise<HistorySummary> {
   return invokeCommand<HistorySummary>("get_history_summary");
+}
+
+export function listAnnualCategoryItems(
+  year: string,
+  category: string,
+  invokeCommand: Invoke = invoke,
+): Promise<MonthlyItem[]> {
+  return invokeCommand<MonthlyItem[]>("list_annual_category_items", { year, category });
 }

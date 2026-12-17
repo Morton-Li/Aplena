@@ -264,7 +264,7 @@ describe("planning workflows", () => {
     expect(invokeMock).not.toHaveBeenCalledWith("save_next_month_goal", expect.anything());
   });
 
-  it("previews and creates an AMORTIZED plan without frontend financial arithmetic", async () => {
+  it("creates an AMORTIZED plan with one save and no preview command", async () => {
     installHarness();
     const user = userEvent.setup();
     window.location.hash = "#/goals";
@@ -272,11 +272,10 @@ describe("planning workflows", () => {
     await user.click(await screen.findByRole("button", { name: "新建周期规则" }));
     await user.type(screen.getByLabelText("项目名称"), "云服务器");
     await user.type(screen.getByLabelText("计划金额"), "1200");
-    await user.click(screen.getByRole("button", { name: "预览并检查" }));
-
-    expect((await screen.findAllByText("¥ 100.00")).length).toBeGreaterThan(0);
-    await user.click(screen.getByRole("button", { name: "确认保存" }));
+    expect(screen.queryByRole("button", { name: /预览|确认保存/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "保存" }));
     expect(await screen.findByText(/周期规则已保存/)).toBeInTheDocument();
+    expect(invokeMock).not.toHaveBeenCalledWith("preview_plan_item", expect.anything());
     expect(invokeMock).toHaveBeenCalledWith(
       "create_plan_item",
       expect.objectContaining({
@@ -310,7 +309,7 @@ describe("planning workflows", () => {
     expect(screen.getByRole("radio", { name: /按支付月份确认/ })).toBeChecked();
   });
 
-  it("previews and saves an edited recurring rule", async () => {
+  it("saves changes to the existing recurring rule directly", async () => {
     installHarness({ plans: [examplePlan] });
     const user = userEvent.setup();
     window.location.hash = "#/goals";
@@ -321,14 +320,7 @@ describe("planning workflows", () => {
     const amount = screen.getByLabelText("计划金额");
     await user.clear(amount);
     await user.type(amount, "2400");
-    expect(screen.queryByRole("button", { name: "确认保存" })).not.toBeInTheDocument();
-    const previewButton = screen.getByRole("button", { name: "预览并检查" });
-    expect(previewButton).toBeEnabled();
-    await user.click(previewButton);
-
-    const save = await screen.findByRole("button", { name: "确认保存" });
-    expect(save).toBeEnabled();
-    await user.click(save);
+    await user.click(screen.getByRole("button", { name: "保存" }));
     expect(await screen.findByText(/周期规则已保存/)).toBeInTheDocument();
     expect(invokeMock).toHaveBeenCalledWith(
       "update_plan_item",
@@ -341,7 +333,7 @@ describe("planning workflows", () => {
     );
   });
 
-  it("explains PAYMENT mode and displays a payment-month preview before save", async () => {
+  it("explains PAYMENT mode and saves the selected period directly", async () => {
     installHarness();
     const user = userEvent.setup();
     window.location.hash = "#/goals";
@@ -353,9 +345,12 @@ describe("planning workflows", () => {
     await user.type(screen.getByLabelText("周期（月）"), "12");
     await user.click(screen.getByRole("radio", { name: /按支付月份确认/ }));
     expect(screen.getByText("只在以开始日期为锚点的支付月计入完整金额。")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "预览并检查" }));
-    expect(await screen.findByText("不会")).toBeInTheDocument();
     expect(screen.getByText("无论哪种模式，下月预算概览都按月均等价金额计算。")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByText(/周期规则已保存/)).toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith("create_plan_item", {
+      input: expect.objectContaining({ recognitionMode: "PAYMENT", periodMonths: 12 }),
+    });
   });
 
   it("keeps the detail drawer open and saves a refund expression with the default date", async () => {
@@ -869,20 +864,55 @@ describe("dashboard and budget projection analytics", () => {
     expect(screen.getByText("灰蓝代表计划，蓝色代表当前实际；没有实际数据的指标按 0 绘制。")).toBeInTheDocument();
   });
 
-  it("does not present an unknown variance as a currency-only amount", async () => {
+  it("opens both trend tables newest first and keeps the charts chronological", async () => {
+    const months = ["2025-12", "2026-01", "2026-02", "2026-03", "2026-04", "2026-05", "2026-06", "2026-07", "2026-08"];
+    installHarness({ history: months.map((month) => monthAnalytics({ month })) });
+    render(<App />);
+    for (const name of ["收入、支出与净结余", "计划与实际储蓄率趋势"]) {
+      const heading = await screen.findByRole("heading", { name });
+      const card = within(heading.closest("section")!);
+      const chart = await card.findByRole("img");
+      const option = JSON.parse(chart.dataset.chartOption ?? "{}");
+      expect(option.xAxis.data).toEqual(months.slice(-8).map((month) => month.slice(2)));
+      fireEvent.click(card.getByRole("button", { name: "查看精确数据" }));
+      const rows = within(card.getByRole("table")).getAllByRole("link");
+      expect(rows.map((link) => link.textContent)).toEqual(months.slice(-8).reverse());
+      expect(rows[0]).toHaveAttribute("href", "#/history/2026-08");
+    }
+  });
+
+  it("omits the variance section when there are no income shortfalls or overruns", async () => {
     installHarness({
       analytics: monthAnalytics({
-        important_variances: [{
-          ...monthAnalytics().projects[1],
-          variance_amount: null,
-          variance_effect: "UNKNOWN",
-        }],
+        important_variances: [
+          monthAnalytics().projects[1],
+          { ...monthAnalytics().projects[0], actual_amount: "31000.00", variance_amount: "1000.00", variance_effect: "FAVORABLE" },
+        ],
       }),
     });
     render(<App />);
 
-    expect(await screen.findByRole("table", { name: "重要偏差与待处理项目" })).toBeInTheDocument();
-    expect(screen.getByText("待录入")).toBeInTheDocument();
+    await screen.findByRole("table", { name: "本月计划执行表" });
+    expect(screen.queryByRole("heading", { name: "收入缺口与超支明细" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "进入月度执行" })).not.toBeInTheDocument();
+  });
+
+  it("lists only adverse comparisons with the amounts and no status column", async () => {
+    const [salary, rent, electricity] = monthAnalytics().projects;
+    installHarness({ analytics: monthAnalytics({
+      important_variances: [
+        { ...rent, actual_amount: "5000.00", variance_amount: "-1000.00", variance_effect: "FAVORABLE" },
+        salary, electricity,
+      ],
+    }) });
+    render(<App />);
+    const table = within(await screen.findByRole("table", { name: "收入缺口与超支明细" }));
+    expect(table.getAllByRole("columnheader").map((header) => header.textContent)).toEqual(["项目", "分类", "计划", "实际", "差额"]);
+    expect(table.getAllByRole("rowheader").map((row) => row.textContent)).toEqual(["工资", "电费"]);
+    expect(table.getByRole("row", { name: /电费/ })).toHaveTextContent("127.00");
+    expect(screen.queryByRole("button", { name: /查看.*项偏差/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "录入本月实际" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "进入月度执行" })).toHaveAttribute("href", "#/monthly");
   });
 
   it("uses a truthful empty report state instead of zero cards and N/A charts", async () => {
@@ -916,8 +946,21 @@ describe("dashboard and budget projection analytics", () => {
     render(<App />);
 
     expect(await screen.findByRole("heading", { name: "从本月第一项收入或支出开始" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "录入本月实际" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "配置下月预算（可选）" })).toHaveAttribute("href", "#/goals");
     expect(screen.queryByText("N/A")).not.toBeInTheDocument();
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
+  });
+
+  it("shows each annual result's completion against the annual plan", async () => {
+    installHarness({ history: [monthAnalytics()] });
+    window.location.hash = "#/history/year/2026";
+    render(<App />);
+
+    const table = await screen.findByRole("table", { name: "2026 年度执行结果" });
+    expect(within(table).getByRole("columnheader", { name: "达成率" })).toBeInTheDocument();
+    const results = within(table).getAllByRole("row").slice(1);
+    expect(results.map((row) => row.lastElementChild?.textContent)).toEqual(["95.67%", "90.61%", "97.94%", "102.37%"]);
   });
 
   it("shows planned and actual project rankings together without a ranking mode switch", async () => {

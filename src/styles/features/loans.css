@@ -28,6 +28,7 @@
 
 .loan-detail-context {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 12px 24px;
   margin: 0 0 18px;
@@ -38,6 +39,8 @@
   border-radius: var(--radius-control);
   font-size: 13px;
 }
+
+.loan-detail-context .loan-actions { margin-left: auto; }
 
 .loan-detail-context strong {
   margin-left: 6px;
@@ -64,9 +67,19 @@
 .loan-activity-kind { display: inline-block; padding: 4px 8px; border-radius: 5px; white-space: nowrap; color: #5b21b6; background: #f3edff; font-size: 12px; }
 .loan-activity-advance { color: #655776; background: #f1eef5; }
 .loan-interest-settings { display: grid; gap: 16px; padding: 16px; border: 1px solid #e3d8f7; border-radius: 8px; background: #faf8ff; }
-.loan-interest-settings .chart-note,
-.loan-interest-payment .chart-note { margin: 0; }
-.loan-interest-payment { display: grid; justify-items: start; gap: 10px; }
+.loan-interest-settings .chart-note { margin: 0; }
+.loan-balance-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.loan-balance-line strong { color: var(--ink); font-variant-numeric: tabular-nums; }
+.loan-balance-line[role=status] { background: var(--accent-soft); padding: 12px; border-radius: var(--radius-control); }
 .loan-toolbar,
 .loan-direction-tabs {
   display: flex;
@@ -117,6 +130,10 @@
 .loan-section h3,
 .loan-month-card h2 { margin: 0; }
 .loan-cash-metrics { display: contents; }
+.loan-month-card[data-compact] { container-type: inline-size; }
+@container (max-width: 640px) {
+  .loan-flow-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .loan-month-toggle { display: none; }
 .loan-table-scroll { max-height: 480px; overflow: auto; margin-top: 16px; }
 .loan-table-scroll th small { display: block; margin-top: 6px; font-weight: 400; color: #64748b; }
@@ -132,8 +149,8 @@
 .loan-form label.loan-checkbox { display: flex; align-items: center; margin: 0; }
 .loan-checkbox input[type=checkbox] { min-height: 0; height: 16px; width: 16px; margin: 0; accent-color: var(--accent); }
 .loan-pagination { justify-content: center; margin-top: 12px; }
-.loan-allocation-preview { margin-top: 24px; }
-.loan-allocation-preview > .loan-actions { margin-top: 12px; gap: 16px; }
+.loan-edit-section { margin-top: 24px; }
+.loan-edit-section > .loan-actions { margin-top: 12px; gap: 16px; }
 @media (max-width: 1080px) {
   .loan-workspace { grid-template-columns: 190px minmax(0, 1fr); gap: 16px; }
   .loans-page .loan-month-card { margin: 12px 0; padding: 14px 18px; }

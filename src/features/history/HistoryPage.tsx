@@ -5,6 +5,7 @@ import { Link, useParams } from "react-router-dom";
 import { getHistorySummary, getMonthAnalytics, listExistingMonths, queryKeys, type MonthSummary } from "../../shared/api/finance";
 import { EmptyState } from "../../shared/components/EmptyState";
 import { QueryErrorState } from "../../shared/components/QueryState";
+import { formatCents, sharePercent, sumAmounts } from "../../shared/formatting/amounts";
 import { formatMoney, formatPercent, isValidMonth, monthLabel } from "../../shared/formatting/finance";
 import { HistoricalMonthEntry } from "./HistoricalMonthEntry";
 import { MonthReportDetail } from "./MonthReportDetail";
@@ -58,11 +59,12 @@ function HistoryIndex({ months }: { months: MonthSummary[] }) {
         <div>
           <p className="eyebrow">历史归档</p>
           <h1>历史报表</h1>
-          <p>查看年度汇总与全年趋势，或进入某个月查看完整分析；可从月度报告调整实际条目。</p>
+          <p>按年查看收支趋势，进入月度报告可调整实际条目。</p>
         </div>
-        <div className="header-actions"><span className="context-chip">{groups.length} 个年度 · {months.length} 个月份</span><HistoricalMonthEntry /></div>
+        <span className="context-chip">{groups.length} 个年度 · {months.length} 个月份</span>
       </header>
 
+      <HistoryOverview groups={groups} />
       <section className="history-year-index" aria-labelledby="history-year-index-title">
         <header className="section-heading history-index-heading">
           <div><p className="section-label">Annual & Monthly Reports</p><h2 id="history-year-index-title">年度与月度报告</h2></div>
@@ -80,6 +82,34 @@ function HistoryIndex({ months }: { months: MonthSummary[] }) {
         </div>
       </section>
     </>
+  );
+}
+
+function HistoryOverview({ groups }: { groups: HistoryYearGroup[] }) {
+  const earliest = groups.at(-1)?.months.at(-1);
+  const latest = groups[0]?.months[0];
+  if (!earliest || !latest) return null;
+  const period = earliest.month === latest.month
+    ? monthLabel(latest.month)
+    : `${monthLabel(earliest.month)} 至 ${monthLabel(latest.month)}`;
+  const actualMonths = groups.reduce((count, group) => count + group.actualMonthCount, 0);
+  const income = sumAmounts(groups.map((group) => group.actualIncome));
+  const expense = sumAmounts(groups.map((group) => group.actualExpense));
+  const net = sumAmounts(groups.map((group) => group.actualNetBalance));
+
+  return (
+    <section className="history-overview" aria-labelledby="history-overview-title">
+      <header className="section-heading history-index-heading">
+        <div><p className="section-label">History Overview</p><h2 id="history-overview-title">历史总览</h2></div>
+        <span className="report-context">{period} · {actualMonths ? `${actualMonths} 个月有实际收支` : "尚无实际收支"}</span>
+      </header>
+      <div className="history-summary">
+        <article><span>累计收入</span><strong>{formatMoney(formatCents(income), latest.currency)}</strong></article>
+        <article><span>累计支出</span><strong>{formatMoney(formatCents(expense), latest.currency)}</strong></article>
+        <article><span>累计净结余</span><strong>{formatMoney(formatCents(net), latest.currency)}</strong></article>
+        <article><span>整体储蓄率</span><strong>{formatPercent(sharePercent(income, net))}</strong></article>
+      </div>
+    </section>
   );
 }
 
@@ -111,7 +141,14 @@ function HistoryYearSection({ group, expanded, onToggle }: { group: HistoryYearG
         <div className="history-year-table-frame" id={panelId}>
           <table className="history-year-table">
             <caption className="sr-only">{group.year} 年月度详细报告</caption>
-            <thead><tr><th>月份</th><th className="numeric-column history-secondary-column">实际收入</th><th className="numeric-column history-secondary-column">实际支出</th><th className="numeric-column">实际净结余</th><th className="numeric-column history-secondary-column">储蓄率</th><th className="history-plan-column">数据基准</th><th><span className="sr-only">操作</span></th></tr></thead>
+            <thead><tr>
+              <th>月份</th>
+              <th className="numeric-column history-secondary-column">实际收入</th>
+              <th className="numeric-column history-secondary-column">实际支出</th>
+              <th className="numeric-column">实际净结余</th>
+              <th className="numeric-column history-secondary-column">储蓄率</th>
+              <th><span className="sr-only">操作</span></th>
+            </tr></thead>
             <tbody>{group.months.map((item) => <HistoryMonthRow analytics={item} key={item.month} />)}</tbody>
           </table>
         </div>
@@ -155,7 +192,6 @@ function HistoryMonthRow({ analytics }: { analytics: MonthSummary }) {
       <td className="numeric-column history-secondary-column">{formatMoney(analytics.expense.actual_to_date, analytics.currency)}</td>
       <td className="numeric-column history-net-value">{formatMoney(analytics.net_balance.actual_to_date, analytics.currency)}</td>
       <td className="numeric-column history-secondary-column">{formatPercent(analytics.actual_savings_rate_percent)}</td>
-      <td className="history-plan-column"><span className="history-plan-state">{analytics.planned_item_count > 0 ? "有计划基准" : "仅实际"}</span><small>{analytics.total_item_count} 个类目</small></td>
       <td><Link aria-label={`查看 ${monthLabel(analytics.month)} 详细报告`} className="history-row-action" to={reportPath}>查看报告</Link></td>
     </tr>
   );
@@ -181,15 +217,14 @@ function MonthReportPage({ requestedMonth }: { requestedMonth: string }) {
   const next = selectedIndex >= 0 ? months[selectedIndex + 1] : undefined;
   return (
     <>
-      <header className="page-header history-report-header">
+      <header className="page-header history-report-header month-report-header">
         <div>
           <Link className="back-link" to="/history">← 返回历史报表</Link>
           <p className="eyebrow">月度详细报告</p>
           <h1>{monthLabel(selected.month)}</h1>
-          <p>该月份的核心指标、计划执行、分类结构、项目排名与重要偏差。</p>
+          <p>查看当月收支、分类结构与项目排名。</p>
         </div>
         <div className="history-report-context">
-          <span className="context-chip">{selected.planned_item_count > 0 ? "有计划基准" : "仅实际"}</span>
           <strong>{selected.total_item_count} 个类目</strong>
           <Link className="button button-secondary" to={`/monthly?month=${selected.month}`}>调整该月数据</Link>
         </div>

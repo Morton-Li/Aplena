@@ -33,19 +33,21 @@ pub(super) async fn month_summary_on(
     let start = month.database_anchor();
     let end = month.date_clamped_to_day(month.last_day()).to_string();
     // A month can combine several contracts whose individual amounts each fit i64.
-    let mut principal_in = 0_i128;
-    let mut principal_out = 0_i128;
+    let mut cash_in = 0_i128;
+    let mut cash_out = 0_i128;
     // Filtering the UNION view after joining materializes all movements. Keep
     // its three branches here with date filters pushed down. SQLite CROSS JOIN
     // keeps loans first so (loan_id, date) indexes support each lookup.
+    // Opening interest is non-cash. Legacy interest is already in actual_entries.
     let rows = sqlx::query(
-        "SELECT direction, principal_scaled AS delta_scaled FROM loans
+        "SELECT direction, principal_scaled AS delta_scaled, -initial_interest_scaled AS interest_delta FROM loans
          WHERE opening_only=0 AND started_on BETWEEN ?1 AND ?2
          UNION ALL
-         SELECT l.direction, a.principal_scaled FROM loans l CROSS JOIN loan_advances a
+         SELECT l.direction, a.principal_scaled, 0 FROM loans l CROSS JOIN loan_advances a
          WHERE a.loan_id=l.id AND a.occurred_on BETWEEN ?1 AND ?2
          UNION ALL
-         SELECT l.direction, -p.principal_scaled FROM loans l CROSS JOIN loan_payments p
+         SELECT l.direction, -p.principal_scaled, CASE WHEN p.merged_payment=1 THEN -p.interest_scaled ELSE 0 END
+         FROM loans l CROSS JOIN loan_payments p
          WHERE p.loan_id=l.id AND p.occurred_on BETWEEN ?1 AND ?2",
     )
     .bind(&start)
@@ -53,14 +55,14 @@ pub(super) async fn month_summary_on(
     .fetch_all(&mut *connection)
     .await
     .map_err(db)?;
-    let has_principal_cash = !rows.is_empty();
     for row in rows {
-        let delta = i128::from(row.get::<i64, _>("delta_scaled"));
+        let delta = i128::from(row.get::<i64, _>("delta_scaled"))
+            + i128::from(row.get::<i64, _>("interest_delta"));
         let borrowed = row.get::<String, _>("direction") == "BORROWED";
         if (borrowed && delta > 0) || (!borrowed && delta < 0) {
-            principal_in += delta.abs();
+            cash_in += delta.abs();
         } else {
-            principal_out += delta.abs();
+            cash_out += delta.abs();
         }
     }
     let mut borrowed = [0_i128; 3];
@@ -90,36 +92,18 @@ pub(super) async fn month_summary_on(
             totals[index] += i128::from(row.get::<i64, _>(*field));
         }
     }
-    let actual: Vec<i64> = sqlx::query_scalar(
-        "SELECT CASE WHEN (m.flow_type = 'INCOME') = (e.effect = 'INCREASE')
-                     THEN e.amount_scaled ELSE -e.amount_scaled END
-         FROM actual_entries e JOIN monthly_items m ON m.id = e.monthly_item_id
-         WHERE e.occurred_on BETWEEN ? AND ?",
-    )
-    .bind(&start)
-    .bind(&end)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(db)?;
-    let actual_cash_net = if !actual.is_empty() || has_principal_cash {
-        let cash = actual.into_iter().map(i128::from).sum::<i128>();
-        Some(monthly_money(cash + principal_in - principal_out)?)
-    } else {
-        None
-    };
     Ok(LoanMonthSummary {
         month: month.to_string(),
         currency,
         has_loans,
         plan_review_required_count,
-        actual_principal_in: monthly_money(principal_in)?,
-        actual_principal_out: monthly_money(principal_out)?,
-        actual_cash_net,
-        planned_borrow_principal: monthly_money(borrowed[0])?,
-        planned_borrow_charges: monthly_money(borrowed[1] + borrowed[2])?,
+        actual_loan_in: monthly_money(cash_in)?,
+        actual_loan_out: monthly_money(cash_out)?,
+        planned_borrow_amount: monthly_money(borrowed[0] + borrowed[1])?,
+        planned_borrow_fees: monthly_money(borrowed[2])?,
         planned_borrow_total: monthly_money(borrowed.into_iter().sum())?,
-        planned_lent_principal: monthly_money(lent[0])?,
-        planned_lent_charges: monthly_money(lent[1] + lent[2])?,
+        planned_lent_amount: monthly_money(lent[0] + lent[1])?,
+        planned_lent_fees: monthly_money(lent[2])?,
         planned_lent_total: monthly_money(lent.into_iter().sum())?,
     })
 }

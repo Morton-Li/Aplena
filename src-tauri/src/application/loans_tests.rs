@@ -47,6 +47,7 @@ fn creation(direction: &str, opening_only: bool) -> LoanInput {
         counterparty: "对方".into(),
         direction: direction.into(),
         principal: "1000.00".into(),
+        initial_interest: None,
         started_on: "2000-01-01".into(),
         opening_only,
         note: None,
@@ -68,14 +69,13 @@ fn schedule(loan: &LoanDto, frequency: LoanFrequency) -> LoanScheduleInput {
         expected_preview_revision: None,
     }
 }
-fn payment(loan: &LoanDto, principal: &str, interest: &str, fees: &str) -> LoanPaymentInput {
+fn payment(loan: &LoanDto, amount: &str, fees: &str) -> LoanPaymentInput {
     LoanPaymentInput {
         id: Uuid::new_v4().to_string(),
         loan_id: loan.id.clone(),
         expected_updated_at: None,
         occurred_on: "2000-02-10".into(),
-        principal: principal.into(),
-        interest: interest.into(),
+        amount: amount.into(),
         fees: fees.into(),
         note: None,
         allocations: vec![],
@@ -85,8 +85,7 @@ fn payment(loan: &LoanDto, principal: &str, interest: &str, fees: &str) -> LoanP
 fn unassigned(mut input: LoanPaymentInput) -> LoanPaymentInput {
     input.allocations = vec![LoanAllocation {
         installment_id: None,
-        principal: input.principal.clone(),
-        interest: input.interest.clone(),
+        amount: input.amount.clone(),
         fees: input.fees.clone(),
     }];
     input
@@ -139,7 +138,7 @@ async fn ordinary_schedule_requires_the_same_preview_on_the_same_day_and_contrac
     assert_eq!(preview.preserved_count, 1);
     assert_eq!(preview.rows[0].principal.to_string(), "250.00");
     plan.expected_preview_revision = Some(preview.preview_revision);
-    let mut repayment = payment(&loan, "150", "0", "0");
+    let mut repayment = payment(&loan, "150", "0");
     repayment.occurred_on = "2026-12-13".into();
     let reviewed = tomorrow
         .preview_loan_payment(repayment.clone())
@@ -201,9 +200,12 @@ async fn monthly_cash_and_plan_totals_can_exceed_the_per_contract_limit() {
     }
     let summary = service.loan_month_summary("2000-01".into()).await.unwrap();
     let total = "100000000000000000.00";
-    assert_eq!(summary.actual_principal_in, total);
-    assert_eq!(summary.actual_cash_net.as_deref(), Some(total));
+    assert_eq!(summary.actual_loan_in, total);
     assert_eq!(summary.planned_borrow_total, total);
+    let december = on_date(service.current_store().await, "1999-12-31");
+    let projection = december.budget_projection().await.unwrap();
+    assert_eq!(projection.loan_amount_due, total);
+    assert_eq!(projection.projected_savings, "0.00");
 }
 
 #[tokio::test]
@@ -217,28 +219,26 @@ async fn month_summary_includes_both_boundary_dates_and_excludes_adjacent_months
     plan.period_rate_percent = "0".into();
     commit_schedule(&service, plan).await;
     for date in ["2024-01-01", "2024-02-01", "2024-02-29", "2024-03-01"] {
-        let mut repayment = payment(&loan, "10", "1", "2");
+        let mut repayment = payment(&loan, "10", "3");
         repayment.occurred_on = date.into();
         commit_payment(&service, repayment).await;
     }
-    for (month, cash, planned) in [
-        ("2023-12", "1000.00", "210.00"),
-        ("2024-01", "-13.00", "250.00"),
-        ("2024-02", "-26.00", "250.00"),
-        ("2024-03", "-13.00", "250.00"),
+    for (month, received, paid, fees, planned) in [
+        ("2023-12", "1000.00", "0.00", None, "210.00"),
+        ("2024-01", "0.00", "10.00", Some("3.00"), "250.00"),
+        ("2024-02", "0.00", "20.00", Some("6.00"), "250.00"),
+        ("2024-03", "0.00", "10.00", Some("3.00"), "250.00"),
     ] {
         let summary = service.loan_month_summary(month.into()).await.unwrap();
-        assert_eq!(summary.actual_cash_net.as_deref(), Some(cash));
+        assert_eq!(summary.actual_loan_in, received);
+        assert_eq!(summary.actual_loan_out, paid);
+        let report = service.month_analytics(month.into()).await.unwrap();
+        assert_eq!(report.expense.actual_to_date.as_deref(), fees);
         assert_eq!(summary.planned_borrow_total, planned);
     }
-    assert_eq!(
-        service
-            .loan_month_summary("9999-12".into())
-            .await
-            .unwrap()
-            .actual_cash_net,
-        None
-    );
+    let empty = service.loan_month_summary("9999-12".into()).await.unwrap();
+    assert_eq!(empty.actual_loan_in, "0.00");
+    assert_eq!(empty.actual_loan_out, "0.00");
 }
 
 #[tokio::test]
@@ -263,8 +263,8 @@ async fn advances_update_principal_and_cash_months_in_both_directions() {
         } else {
             ("0.00", "200.00")
         };
-        assert_eq!(february.actual_principal_in, inflow);
-        assert_eq!(february.actual_principal_out, outflow);
+        assert_eq!(february.actual_loan_in, inflow);
+        assert_eq!(february.actual_loan_out, outflow);
         let report = service.month_analytics("2000-02".into()).await.unwrap();
         assert_eq!(report.income.actual_to_date, None);
         assert_eq!(report.expense.actual_to_date, None);
@@ -287,14 +287,13 @@ async fn advances_update_principal_and_cash_months_in_both_directions() {
         assert_eq!(detail.advances[0].occurred_on, "2000-03-05");
         assert_eq!(service.list_existing_months().await.unwrap(), ["2000-03"]);
         let march = service.loan_month_summary("2000-03".into()).await.unwrap();
-        assert_eq!(
-            march.actual_cash_net.as_deref(),
-            Some(if direction == "BORROWED" {
-                "250.00"
-            } else {
-                "-250.00"
-            })
-        );
+        let (received, paid) = if direction == "BORROWED" {
+            ("250.00", "0.00")
+        } else {
+            ("0.00", "250.00")
+        };
+        assert_eq!(march.actual_loan_in, received);
+        assert_eq!(march.actual_loan_out, paid);
 
         service
             .delete_loan_advance(DeleteLoanActualInput {
@@ -343,7 +342,7 @@ async fn advances_require_plan_review_and_cannot_fund_earlier_payments() {
         service.budget_projection().await.unwrap_err().error_code,
         "LOAN_PLAN_REVIEW_REQUIRED"
     );
-    let mut repayment = payment(&loan, "1250", "0", "0");
+    let mut repayment = payment(&loan, "1250", "0");
     assert_eq!(
         service
             .preview_loan_payment(repayment.clone())
@@ -371,11 +370,7 @@ async fn advances_require_plan_review_and_cannot_fund_earlier_payments() {
     );
     commit_schedule(&service, plan).await;
     assert_eq!(
-        service
-            .budget_projection()
-            .await
-            .unwrap()
-            .loan_principal_due,
+        service.budget_projection().await.unwrap().loan_amount_due,
         "1250.00"
     );
     repayment.occurred_on = input.occurred_on.clone();
@@ -450,7 +445,7 @@ async fn explicit_past_installment_correction_keeps_original_rows_and_payments()
         fees: "0".parse().unwrap(),
     });
     commit_schedule(&service, plan.clone()).await;
-    let mut repayment = payment(&loan, "300", "1", "0");
+    let mut repayment = payment(&loan, "310", "0");
     repayment.occurred_on = "2000-03-10".into();
     commit_payment(&service, repayment).await;
     let original = service.get_loan(loan.id.clone()).await.unwrap();
@@ -503,12 +498,11 @@ async fn explicit_past_installment_correction_keeps_original_rows_and_payments()
         "LOAN_STALE_RECORD"
     );
     plan.expected_preview_revision = Some(preview.preview_revision);
-    let mut interest_payment = payment(&loan, "0", "1", "0");
+    let mut interest_payment = payment(&loan, "1", "0");
     interest_payment.occurred_on = "2000-03-11".into();
     interest_payment.allocations = vec![LoanAllocation {
         installment_id: Some(original.installments.last().unwrap().id.clone()),
-        principal: "0".into(),
-        interest: "1".into(),
+        amount: "1".into(),
         fees: "0".into(),
     }];
     service.save_loan_payment(interest_payment).await.unwrap();
@@ -557,11 +551,11 @@ async fn explicit_past_installment_correction_keeps_original_rows_and_payments()
             .expense
             .actual_to_date
             .as_deref(),
-        Some("2.00")
+        None
     );
     let projection = service.budget_projection().await.unwrap();
-    assert_eq!(projection.loan_principal_due, "500.00");
-    assert_eq!(projection.loan_interest_expenses, "4.00");
+    assert_eq!(projection.loan_amount_due, "504.00");
+    assert_eq!(projection.loan_fee_expenses, "0.00");
 }
 
 #[tokio::test]
@@ -572,7 +566,7 @@ async fn preview_of_an_already_committed_request_returns_its_original_allocation
         .await
         .unwrap();
     commit_schedule(&service, schedule(&loan, LoanFrequency::Month)).await;
-    let mut input = payment(&loan, "250", "10", "0");
+    let mut input = payment(&loan, "260", "0");
     input.allocations = service.preview_loan_payment(input.clone()).await.unwrap();
     service.save_loan_payment(input.clone()).await.unwrap();
     let preview = service.preview_loan_payment(input.clone()).await.unwrap();
@@ -599,7 +593,7 @@ async fn editing_payments_preserves_the_principal_basis_already_used_by_later_pl
         if !paid_before_plan {
             commit_schedule(&service, plan.clone()).await;
         }
-        let mut input = payment(&loan, "250", "0", "0");
+        let mut input = payment(&loan, "250", "0");
         commit_payment(&service, input.clone()).await;
         plan.count = 3;
         commit_schedule(&service, plan).await;
@@ -628,7 +622,7 @@ async fn editing_payments_preserves_the_principal_basis_already_used_by_later_pl
             .payments
             .remove(0);
         input.expected_updated_at = Some(recorded.updated_at);
-        input.principal = "350".into();
+        input.amount = "350".into();
         input.allocations.clear();
         input.allocations = service.preview_loan_payment(input.clone()).await.unwrap();
         service.save_loan_payment(input).await.unwrap();
@@ -654,7 +648,7 @@ async fn correcting_a_payment_used_by_a_replacement_plan_requires_plan_review_be
     let mut original = schedule(&loan, LoanFrequency::Month);
     original.first_date = next.first_date().to_string();
     commit_schedule(&service, original.clone()).await;
-    let input = payment(&loan, "250", "0", "0");
+    let input = payment(&loan, "250", "0");
     commit_payment(&service, input.clone()).await;
     let mut replacement = original.clone();
     replacement.count = 3;
@@ -687,12 +681,8 @@ async fn correcting_a_payment_used_by_a_replacement_plan_requires_plan_review_be
     );
     commit_schedule(&service, original).await;
     assert_eq!(
-        service
-            .budget_projection()
-            .await
-            .unwrap()
-            .loan_principal_due,
-        "250.00"
+        service.budget_projection().await.unwrap().loan_amount_due,
+        "260.00"
     );
 }
 
@@ -703,7 +693,7 @@ async fn full_principal_payment_can_be_corrected_without_bypassing_the_database_
         .create_loan(creation("BORROWED", true))
         .await
         .unwrap();
-    let mut input = payment(&loan, "1000", "0", "0");
+    let mut input = payment(&loan, "1000", "0");
     commit_payment(&service, input.clone()).await;
     let recorded = service
         .get_loan(loan.id.clone())
@@ -785,6 +775,10 @@ async fn loan_migrations_preserve_existing_financial_rows() {
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::raw_sql(include_str!("../../migrations/0011_loan_balances.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
     let after: Vec<(String, i64, i64, i64, String)> = sqlx::query_as("SELECT id,amount_scaled,source_amount_scaled,exchange_rate_scaled,note FROM actual_entries ORDER BY id").fetch_all(&pool).await.unwrap();
     assert_eq!(before, after);
     assert_eq!(
@@ -802,6 +796,8 @@ async fn loan_migrations_preserve_existing_financial_rows() {
     assert!(detail.loan.interest.is_none());
     assert_eq!(detail.loan.remaining_principal, "800.00");
     assert_eq!(detail.payments[0].id, payment_id);
+    assert!(!detail.payments[0].merged_payment);
+    assert_eq!(detail.loan.initial_interest, "0.00");
     assert!(
         sqlx::query("PRAGMA foreign_key_check")
             .fetch_all(&pool)
@@ -812,7 +808,7 @@ async fn loan_migrations_preserve_existing_financial_rows() {
 }
 
 #[tokio::test]
-async fn repayments_in_both_directions_separate_principal_from_income_and_expense() {
+async fn repayments_in_both_directions_only_post_extra_fees_as_income_or_expense() {
     for (direction, frequency, stored_frequency, second_due) in [
         ("BORROWED", LoanFrequency::Day, "DAY", "2000-02-01"),
         ("LENT", LoanFrequency::Year, "YEAR", "2001-01-31"),
@@ -828,7 +824,7 @@ async fn repayments_in_both_directions_separate_principal_from_income_and_expens
         assert_eq!(preview.principal_to_schedule, "1000.00");
         commit_schedule(&service, input).await;
 
-        let mut actual = payment(&loan, "400.00", "10.00", "2.00");
+        let mut actual = payment(&loan, "410.00", "2.00");
         actual.allocations = service.preview_loan_payment(actual.clone()).await.unwrap();
         service.save_loan_payment(actual.clone()).await.unwrap();
         service.save_loan_payment(actual).await.unwrap(); // retry cannot post twice
@@ -853,21 +849,24 @@ async fn repayments_in_both_directions_separate_principal_from_income_and_expens
         let initial = service.loan_month_summary("2000-01".into()).await.unwrap();
         let repayment = service.loan_month_summary("2000-02".into()).await.unwrap();
         if direction == "BORROWED" {
-            assert_eq!(report.expense.actual_to_date.as_deref(), Some("12.00"));
+            assert_eq!(report.expense.actual_to_date.as_deref(), Some("2.00"));
             assert_eq!(report.income.actual_to_date, None);
-            assert_eq!(initial.actual_cash_net.as_deref(), Some("1000.00"));
-            assert_eq!(repayment.actual_cash_net.as_deref(), Some("-412.00"));
+            assert_eq!(initial.actual_loan_in, "1000.00");
+            assert_eq!(repayment.actual_loan_out, "410.00");
         } else {
-            assert_eq!(report.income.actual_to_date.as_deref(), Some("12.00"));
+            assert_eq!(report.income.actual_to_date.as_deref(), Some("2.00"));
             assert_eq!(report.expense.actual_to_date, None);
-            assert_eq!(initial.actual_cash_net.as_deref(), Some("-1000.00"));
-            assert_eq!(repayment.actual_cash_net.as_deref(), Some("412.00"));
+            assert_eq!(initial.actual_loan_out, "1000.00");
+            assert_eq!(repayment.actual_loan_in, "410.00");
         }
+        let items = service.list_monthly_items("2000-02".into()).await.unwrap();
+        assert_eq!(items[0].source_loan_id.as_deref(), Some(loan.id.as_str()));
         assert_eq!(
-            service.list_monthly_items("2000-02".into()).await.unwrap()[0]
-                .source_loan_id
-                .as_deref(),
-            Some(loan.id.as_str())
+            service
+                .list_annual_category_items("2000".into(), items[0].category.clone())
+                .await
+                .unwrap(),
+            items
         );
     }
 }
@@ -879,28 +878,23 @@ async fn opening_balance_and_partial_repayments_keep_absence_and_cross_month_cor
         .create_loan(creation("BORROWED", true))
         .await
         .unwrap();
-    assert_eq!(
-        service
-            .loan_month_summary("2000-01".into())
-            .await
-            .unwrap()
-            .actual_cash_net,
-        None
-    );
+    let opening = service.loan_month_summary("2000-01".into()).await.unwrap();
+    assert_eq!(opening.actual_loan_in, "0.00");
+    assert_eq!(opening.actual_loan_out, "0.00");
     commit_schedule(&service, schedule(&loan, LoanFrequency::Month)).await;
-    let first = payment(&loan, "100.00", "5.00", "0.00");
+    let first = payment(&loan, "100.00", "5.00");
     commit_payment(&service, first.clone()).await;
     let detail = service.get_loan(loan.id.clone()).await.unwrap();
     assert_eq!(detail.installments[0].paid_principal, "100.00");
-    assert_eq!(detail.installments[0].paid_interest, "5.00");
-    assert_eq!(detail.installments[0].remaining_total, "155.00");
+    assert_eq!(detail.installments[0].paid_interest, "0.00");
+    assert_eq!(detail.installments[0].remaining_total, "160.00");
     assert_eq!(detail.installments[0].state, "OVERDUE");
     let revision = detail.payments[0].updated_at.clone();
     let mut edit = first.clone();
     edit.expected_updated_at = Some(revision.clone());
     edit.occurred_on = "2000-03-10".into();
-    edit.principal = "300.00".into();
-    edit.interest = "15.00".into();
+    edit.amount = "310.00".into();
+    edit.fees = "15.00".into();
     let preview = service.preview_loan_payment(edit.clone()).await.unwrap();
     assert!(!preview.is_empty());
     assert_eq!(
@@ -988,21 +982,20 @@ async fn rejects_overpayments_wrong_contract_allocations_and_partial_linked_edit
     commit_schedule(&service, schedule(&other, LoanFrequency::Month)).await;
     assert_eq!(
         service
-            .save_loan_payment(unassigned(payment(&loan, "1000.01", "0", "0")))
+            .save_loan_payment(unassigned(payment(&loan, "1025.01", "0")))
             .await
             .unwrap_err()
             .error_code,
         "LOAN_PRINCIPAL_OVERPAYMENT"
     );
-    let mut wrong = payment(&loan, "100", "0", "0");
+    let mut wrong = payment(&loan, "100", "0");
     wrong.allocations = vec![LoanAllocation {
         installment_id: Some(
             service.get_loan(other.id).await.unwrap().installments[0]
                 .id
                 .clone(),
         ),
-        principal: "100".into(),
-        interest: "0".into(),
+        amount: "100".into(),
         fees: "0".into(),
     }];
     assert_eq!(
@@ -1013,7 +1006,7 @@ async fn rejects_overpayments_wrong_contract_allocations_and_partial_linked_edit
             .error_code,
         "LOAN_ALLOCATION_MISMATCH"
     );
-    commit_payment(&service, payment(&loan, "100", "10", "0")).await;
+    commit_payment(&service, payment(&loan, "100", "10")).await;
     let monthly = service
         .list_monthly_items("2000-02".into())
         .await
@@ -1098,8 +1091,21 @@ async fn plan_replacement_keeps_history_and_paid_facts_and_can_remove_unearned_f
         initial,
     )
     .await;
-    let mut actual = payment(&loan, "1000", "10", "0");
+    let mut actual = payment(&loan, "1010", "0");
     actual.occurred_on = "2000-01-15".into();
+    // Settle the agreed amounts for each future installment in one payment.
+    actual.allocations = service
+        .get_loan(loan.id.clone())
+        .await
+        .unwrap()
+        .installments
+        .into_iter()
+        .map(|row| LoanAllocation {
+            installment_id: Some(row.id),
+            amount: if row.position == 1 { "260" } else { "250" }.into(),
+            fees: "0".into(),
+        })
+        .collect();
     commit_payment(&service, actual).await;
     let mut replacement = schedule(&loan, LoanFrequency::Month);
     replacement.method = "MANUAL".into();
@@ -1124,7 +1130,7 @@ async fn plan_replacement_keeps_history_and_paid_facts_and_can_remove_unearned_f
             .expense
             .actual_to_date
             .as_deref(),
-        Some("10.00")
+        None
     );
     service
         .update_loan_metadata(LoanMetadataInput {
@@ -1157,13 +1163,12 @@ async fn daily_schedules_aggregate_due_dates_into_months_and_budget_includes_onl
     input.count = 4;
     commit_schedule(&service, input).await;
     let month = service.loan_month_summary(next.to_string()).await.unwrap();
-    assert_eq!(month.planned_borrow_principal, "1000.00");
-    assert_eq!(month.planned_borrow_charges, "25.00");
+    assert_eq!(month.planned_borrow_amount, "1025.00");
+    assert_eq!(month.planned_borrow_fees, "0.00");
     let projection = service.budget_projection().await.unwrap();
-    assert_eq!(projection.projected_expenses, "25.00");
-    assert_eq!(projection.loan_principal_due, "1000.00");
-    assert_eq!(projection.projected_cash_net, "-1025.00");
-    assert_eq!(projection.projected_savings, "-25.00");
+    assert_eq!(projection.projected_expenses, "0.00");
+    assert_eq!(projection.loan_amount_due, "1025.00");
+    assert_eq!(projection.projected_savings, "0.00");
 }
 
 #[tokio::test]
@@ -1273,8 +1278,8 @@ fn metadata(loan: &LoanDto) -> LoanMetadataInput {
 }
 
 #[tokio::test]
-async fn interest_settings_persist_and_previews_use_actual_principal_and_prior_interest_without_posting()
- {
+async fn interest_settings_persist_and_combined_balances_use_payments_and_advances_without_posting()
+{
     for direction in ["BORROWED", "LENT"] {
         let service = service().await;
         let mut input = creation(direction, true);
@@ -1293,36 +1298,16 @@ async fn interest_settings_persist_and_previews_use_actual_principal_and_prior_i
         let mut extra = advance(&loan, "1000");
         extra.occurred_on = "2000-04-16".into();
         service.save_loan_advance(extra).await.unwrap();
-        let mut actual = payment(&loan, "500", "5", "0");
+        let mut actual = payment(&loan, "500", "0");
         actual.occurred_on = "2000-04-16".into();
         commit_payment(&service, actual.clone()).await;
-        let preview = service
-            .preview_loan_interest(LoanInterestPreviewInput {
-                loan_id: loan.id.clone(),
-                as_of: "2000-05-01".into(),
-                exclude_payment_id: None,
-            })
-            .await
-            .unwrap();
-        assert_eq!(preview.amounts.accrued_interest.to_string(), "12.50");
-        assert_eq!(preview.amounts.paid_interest.to_string(), "5.00");
-        assert_eq!(preview.amounts.remaining_interest.to_string(), "7.50");
-        let edited = service
-            .preview_loan_interest(LoanInterestPreviewInput {
-                loan_id: loan.id.clone(),
-                as_of: "2000-04-16".into(),
-                exclude_payment_id: Some(actual.id.clone()),
-            })
-            .await
-            .unwrap();
-        assert_eq!(edited.amounts.remaining_interest.to_string(), "5.00");
+        let may = on_date(service.current_store().await, "2000-05-01");
+        let detail = may.get_loan(loan.id.clone()).await.unwrap();
+        // Half a month at 1000, then half a month at 1000 + 5 + 1000 - 500.
+        assert_eq!(detail.loan.remaining_balance.as_deref(), Some("1512.53"));
         let report = service.month_analytics("2000-04".into()).await.unwrap();
-        let charges = if direction == "BORROWED" {
-            report.expense
-        } else {
-            report.income
-        };
-        assert_eq!(charges.actual_to_date.as_deref(), Some("5.00"));
+        assert_eq!(report.expense.actual_to_date, None);
+        assert_eq!(report.income.actual_to_date, None);
 
         let mut unchanged = metadata(&loan);
         unchanged.name = "更名但保留计息".into();
@@ -1341,21 +1326,9 @@ async fn interest_settings_persist_and_previews_use_actual_principal_and_prior_i
         service.update_loan_metadata(disable).await.unwrap();
         let detail = service.get_loan(loan.id.clone()).await.unwrap();
         assert!(detail.loan.interest.is_none());
-        assert!(detail.interest_summary.is_none());
+        assert_eq!(detail.loan.remaining_balance.as_deref(), Some("1500.00"));
         assert_eq!(detail.payments[0].id, actual.id);
         assert_eq!(detail.loan.remaining_principal, "1500.00");
-        assert_eq!(
-            service
-                .preview_loan_interest(LoanInterestPreviewInput {
-                    loan_id: loan.id,
-                    as_of: "2000-05-01".into(),
-                    exclude_payment_id: None,
-                })
-                .await
-                .unwrap_err()
-                .error_code,
-            "LOAN_INTEREST_NOT_ENABLED"
-        );
     }
 }
 
@@ -1407,18 +1380,6 @@ async fn enabling_or_changing_interest_validates_and_rolls_back_metadata_togethe
         detail.loan.interest.unwrap().mode,
         pfcm_domain::LoanInterestMode::Fixed
     );
-    assert_eq!(
-        service
-            .preview_loan_interest(LoanInterestPreviewInput {
-                loan_id: loan.id,
-                as_of: "2000-05-01".into(),
-                exclude_payment_id: Some(Uuid::new_v4().to_string()),
-            })
-            .await
-            .unwrap_err()
-            .error_code,
-        "NOT_FOUND"
-    );
 }
 
 #[tokio::test]
@@ -1432,7 +1393,7 @@ async fn compound_contract_stays_settled_after_archive_when_the_payable_cent_was
     rule.started_on = input.started_on.parse().unwrap();
     input.interest = Some(rule);
     let loan = february.create_loan(input).await.unwrap();
-    let mut actual = payment(&loan, "100.49", "1.00", "0");
+    let mut actual = payment(&loan, "101.49", "0");
     actual.occurred_on = "2026-02-01".into();
     commit_payment(&february, actual).await;
     let mut archive = metadata(&loan);
@@ -1442,40 +1403,24 @@ async fn compound_contract_stays_settled_after_archive_when_the_payable_cent_was
     let detail = may.get_loan(loan.id).await.unwrap();
     assert!(detail.loan.archived);
     assert_eq!(detail.loan.status, "SETTLED");
-    assert_eq!(
-        detail
-            .interest_summary
-            .unwrap()
-            .amounts
-            .remaining_interest
-            .to_string(),
-        "0.00"
-    );
+    assert_eq!(detail.loan.remaining_balance.as_deref(), Some("0.00"));
     assert_eq!(may.list_loans().await.unwrap()[0].status, "SETTLED");
 }
 
 #[tokio::test]
 async fn unpaid_estimated_interest_prevents_settlement_and_archiving_preserves_the_rule() {
-    let service = service().await;
+    let service = on_date(service().await.current_store().await, "2000-05-01");
     let mut input = creation("BORROWED", true);
     input.started_on = "2000-04-01".into();
     input.interest = Some(interest_rule(pfcm_domain::LoanInterestMode::Simple));
     let loan = service.create_loan(input).await.unwrap();
-    let mut actual = payment(&loan, "1000", "0", "0");
+    let mut actual = payment(&loan, "1000", "0");
     actual.occurred_on = "2000-05-01".into();
     commit_payment(&service, actual).await;
     let detail = service.get_loan(loan.id.clone()).await.unwrap();
     assert_eq!(detail.loan.remaining_principal, "0.00");
     assert_eq!(detail.loan.status, "ACTIVE");
-    assert_eq!(
-        detail
-            .interest_summary
-            .unwrap()
-            .amounts
-            .remaining_interest
-            .to_string(),
-        "10.00"
-    );
+    assert_eq!(detail.loan.remaining_balance.as_deref(), Some("10.00"));
     let mut archive = metadata(&loan);
     archive.archived = true;
     assert_eq!(
@@ -1486,7 +1431,7 @@ async fn unpaid_estimated_interest_prevents_settlement_and_archiving_preserves_t
             .error_code,
         "LOAN_NOT_SETTLED"
     );
-    let mut interest = payment(&loan, "0", "10", "0");
+    let mut interest = payment(&loan, "10", "0");
     interest.occurred_on = "2000-05-01".into();
     commit_payment(&service, interest).await;
     service.update_loan_metadata(archive).await.unwrap();
@@ -1504,7 +1449,7 @@ async fn interest_overflow_does_not_hide_contracts_or_prevent_disabling_estimati
     sqlx::query("INSERT INTO loan_interest_rules (loan_id,mode,frequency,rate_percent,fixed_amount_scaled,started_on) VALUES (?,'COMPOUND','DAY','100',0,'2000-01-01')")
         .bind(&loan.id).execute(store.pool()).await.unwrap();
     let detail = service.get_loan(loan.id.clone()).await.unwrap();
-    assert!(detail.interest_summary.is_none());
+    assert!(detail.loan.remaining_balance.is_none());
     assert_eq!(
         detail.interest_error.unwrap().error_code,
         "LOAN_INTEREST_CALCULATION_FAILED"
@@ -1613,4 +1558,255 @@ async fn batch_loan_summaries_match_details_across_a_large_mixed_ledger() {
                 .all(|payment| payment.allocations.len() == 1)
         );
     }
+}
+
+#[tokio::test]
+async fn one_combined_payment_rebases_interest_and_never_creates_monthly_income_or_expense() {
+    for direction in ["LENT", "BORROWED"] {
+        let store = service().await.current_store().await;
+        let may = on_date(store.clone(), "2026-05-01");
+        let june = on_date(store, "2026-06-01");
+        let mut input = creation(direction, false);
+        input.started_on = "2026-04-01".into();
+        input.principal = "5000".into();
+        let mut rule = interest_rule(pfcm_domain::LoanInterestMode::Simple);
+        rule.started_on = input.started_on.parse().unwrap();
+        rule.rate_percent = "2".parse().unwrap();
+        input.interest = Some(rule);
+        let loan = may.create_loan(input).await.unwrap();
+        assert_eq!(loan.remaining_balance.as_deref(), Some("5100.00"));
+
+        let mut first = payment(&loan, "1000", "0");
+        first.occurred_on = "2026-05-01".into();
+        may.save_loan_payment(unassigned(first.clone()))
+            .await
+            .unwrap();
+        let after = may.get_loan(loan.id.clone()).await.unwrap();
+        assert_eq!(after.loan.remaining_balance.as_deref(), Some("4100.00"));
+        assert_eq!(after.loan.paid_amount, "1000.00");
+        assert_eq!(after.payments[0].amount, "1000.00");
+        assert_eq!(
+            may.list_loans().await.unwrap()[0].remaining_balance,
+            after.loan.remaining_balance
+        );
+        assert_eq!(
+            june.list_loans().await.unwrap()[0]
+                .remaining_balance
+                .as_deref(),
+            Some("4182.00")
+        );
+
+        let mut payoff = payment(&loan, "4182.01", "0");
+        payoff.occurred_on = "2026-06-01".into();
+        assert_eq!(
+            june.save_loan_payment(unassigned(payoff.clone()))
+                .await
+                .unwrap_err()
+                .error_code,
+            "LOAN_PRINCIPAL_OVERPAYMENT"
+        );
+        payoff.amount = "4182".into();
+        june.save_loan_payment(unassigned(payoff.clone()))
+            .await
+            .unwrap();
+        let paid = june.get_loan(loan.id.clone()).await.unwrap();
+        assert_eq!(paid.loan.status, "SETTLED");
+        assert_eq!(paid.loan.remaining_balance.as_deref(), Some("0.00"));
+        assert_eq!(paid.loan.paid_amount, "5182.00");
+        for (month, value) in [("2026-05", "1000.00"), ("2026-06", "4182.00")] {
+            let summary = june.loan_month_summary(month.into()).await.unwrap();
+            let (received, paid) = if direction == "BORROWED" {
+                ("0.00", value)
+            } else {
+                (value, "0.00")
+            };
+            assert_eq!(summary.actual_loan_in, received);
+            assert_eq!(summary.actual_loan_out, paid);
+            assert!(
+                june.list_monthly_items(month.into())
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        // The June payoff already used the interest. A larger May repayment
+        // would make that later balance negative and must roll back.
+        first.expected_updated_at = Some(after.payments[0].updated_at.clone());
+        first.amount = "1050".into();
+        assert_eq!(
+            june.save_loan_payment(unassigned(first))
+                .await
+                .unwrap_err()
+                .error_code,
+            "LOAN_PRINCIPAL_OVERPAYMENT"
+        );
+        let unchanged = june.get_loan(loan.id.clone()).await.unwrap();
+        assert_eq!(unchanged.loan.paid_amount, "5182.00");
+        june.delete_loan_payment(DeleteLoanActualInput {
+            id: payoff.id,
+            expected_updated_at: paid.payments[0].updated_at.clone(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            june.get_loan(loan.id)
+                .await
+                .unwrap()
+                .loan
+                .remaining_balance
+                .as_deref(),
+            Some("4182.00")
+        );
+    }
+}
+
+#[tokio::test]
+async fn agreed_interest_changes_the_opening_balance_but_not_the_amount_advanced() {
+    let store = service().await.current_store().await;
+    let may = on_date(store.clone(), "2026-05-01");
+    let mut input = creation("LENT", false);
+    input.started_on = "2026-05-01".into();
+    input.principal = "5000".into();
+    input.initial_interest = Some("100".into());
+    let mut rule = interest_rule(pfcm_domain::LoanInterestMode::Simple);
+    rule.started_on = input.started_on.parse().unwrap();
+    rule.rate_percent = "2".parse().unwrap();
+    input.interest = Some(rule);
+    let loan = may.create_loan(input.clone()).await.unwrap();
+    assert_eq!(loan.remaining_balance.as_deref(), Some("5100.00"));
+    assert_eq!(
+        may.loan_month_summary("2026-05".into())
+            .await
+            .unwrap()
+            .actual_loan_out,
+        "5000.00"
+    );
+    input.principal = "5100".into();
+    input.initial_interest = None;
+    assert_eq!(
+        may.create_loan(input).await.unwrap_err().error_code,
+        "LOAN_DUPLICATE_REQUEST"
+    );
+    let mut actual = payment(&loan, "1000", "2.50");
+    actual.occurred_on = "2026-05-01".into();
+    commit_payment(&may, actual).await;
+    let summary = may.loan_month_summary("2026-05".into()).await.unwrap();
+    assert_eq!(summary.actual_loan_in, "1000.00");
+    assert_eq!(summary.actual_loan_out, "5000.00");
+    assert_eq!(
+        may.month_analytics("2026-05".into())
+            .await
+            .unwrap()
+            .income
+            .actual_to_date
+            .as_deref(),
+        Some("2.50")
+    );
+    assert_eq!(
+        may.get_loan(loan.id.clone())
+            .await
+            .unwrap()
+            .loan
+            .remaining_balance
+            .as_deref(),
+        Some("4100.00")
+    );
+    let june = on_date(store, "2026-06-01");
+    assert_eq!(
+        june.get_loan(loan.id)
+            .await
+            .unwrap()
+            .loan
+            .remaining_balance
+            .as_deref(),
+        Some("4182.00")
+    );
+}
+
+#[tokio::test]
+async fn schedule_and_accrual_cover_the_same_interest_and_only_fees_enter_budget() {
+    let store = service().await.current_store().await;
+    let april = on_date(store.clone(), "2026-04-01");
+    let may = on_date(store, "2026-05-01");
+    let mut input = creation("LENT", true);
+    input.started_on = "2026-04-01".into();
+    input.principal = "5000".into();
+    let mut rule = interest_rule(pfcm_domain::LoanInterestMode::Simple);
+    rule.started_on = input.started_on.parse().unwrap();
+    rule.rate_percent = "2".parse().unwrap();
+    input.interest = Some(rule);
+    let loan = april.create_loan(input).await.unwrap();
+    let mut plan = schedule(&loan, LoanFrequency::Month);
+    plan.method = "MANUAL".into();
+    plan.rows = vec![LoanScheduleRow {
+        due_on: "2026-05-01".parse().unwrap(),
+        principal: "5000".parse().unwrap(),
+        interest: "100".parse().unwrap(),
+        fees: "3".parse().unwrap(),
+    }];
+    commit_schedule(&april, plan).await;
+    let budget = april.budget_projection().await.unwrap();
+    assert_eq!(budget.loan_amount_receivable, "5100.00");
+    assert_eq!(budget.loan_fee_income, "3.00");
+    assert_eq!(budget.projected_savings, "3.00");
+    assert_eq!(
+        may.list_loans().await.unwrap()[0]
+            .remaining_balance
+            .as_deref(),
+        Some("5100.00")
+    );
+    let mut actual = payment(&loan, "1000", "0");
+    actual.occurred_on = "2026-05-01".into();
+    commit_payment(&may, actual).await;
+    let loan = may.get_loan(loan.id).await.unwrap().loan;
+    assert_eq!(loan.remaining_balance.as_deref(), Some("4100.00"));
+    assert_eq!(loan.remaining_fees, "3.00");
+    let mut settle = payment(&loan, "4100", "3");
+    settle.occurred_on = "2026-05-01".into();
+    commit_payment(&may, settle).await;
+    assert_eq!(may.get_loan(loan.id).await.unwrap().loan.status, "SETTLED");
+    let summary = may.loan_month_summary("2026-05".into()).await.unwrap();
+    assert_eq!(summary.actual_loan_in, "5100.00");
+    let report = may.month_analytics("2026-05".into()).await.unwrap();
+    assert_eq!(report.income.actual_to_date.as_deref(), Some("3.00"));
+}
+
+#[tokio::test]
+async fn legacy_interest_stays_posted_once_when_editing_a_note_or_adding_a_payment() {
+    let service = service().await;
+    let loan = service.create_loan(creation("LENT", true)).await.unwrap();
+    let mut old = unassigned(payment(&loan, "100", "7"));
+    service.save_loan_payment(old.clone()).await.unwrap();
+    // A pre-migration payment posted 5 interest plus 2 fees via the monthly link.
+    let store = service.current_store().await;
+    sqlx::query("UPDATE loan_payments SET merged_payment=0, interest_scaled=500, fees_scaled=200 WHERE id=?")
+        .bind(&old.id).execute(store.pool()).await.unwrap();
+    sqlx::query("UPDATE loan_payment_allocations SET interest_scaled=500, fees_scaled=200 WHERE payment_id=?")
+        .bind(&old.id).execute(store.pool()).await.unwrap();
+    let record = service
+        .get_loan(loan.id.clone())
+        .await
+        .unwrap()
+        .payments
+        .remove(0);
+    old.amount = record.amount;
+    old.fees = record.fees;
+    old.allocations = record.allocations;
+    old.expected_updated_at = Some(record.updated_at);
+    old.note = Some("备注更正".into());
+    service.save_loan_payment(old).await.unwrap();
+    commit_payment(&service, payment(&loan, "50", "1")).await;
+    let summary = service.loan_month_summary("2000-02".into()).await.unwrap();
+    assert_eq!(summary.actual_loan_in, "150.00");
+    assert_eq!(summary.actual_loan_out, "0.00");
+    assert_eq!(
+        service
+            .month_analytics("2000-02".into())
+            .await
+            .unwrap()
+            .income
+            .actual_to_date
+            .as_deref(),
+        Some("8.00")
+    );
 }

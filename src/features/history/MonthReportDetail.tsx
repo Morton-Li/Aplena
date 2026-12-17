@@ -9,6 +9,7 @@ import type {
 } from "../../shared/api/finance";
 import { AnalyticsChart } from "../../shared/components/AnalyticsChart";
 import { AmountShareChart } from "../../shared/components/AmountShareChart";
+import { VarianceReport } from "../../shared/components/VarianceReport";
 import { formatMoney, formatPercent } from "../../shared/formatting/finance";
 import { categoryLabel, flowLabel } from "../../shared/formatting/labels";
 import { LoanMonthCard } from "../loans/LoanMonthCard";
@@ -22,23 +23,21 @@ export function MonthReportDetail({ analytics }: { analytics: MonthAnalytics }) 
 
   return (
     <div className="month-report-detail">
-      <MonthSummary analytics={analytics} actualLabel={actualLabel} hasPlanBaseline={hasPlanBaseline} />
+      <MonthSummary analytics={analytics} hasPlanBaseline={hasPlanBaseline} />
       <LoanMonthCard month={analytics.month} />
       <ExecutionTable analytics={analytics} actualLabel={actualLabel} hasPlanBaseline={hasPlanBaseline} />
       <CategoryAnalysis analytics={analytics} actualLabel={actualLabel} hasPlanBaseline={hasPlanBaseline} />
       <ProjectRanking analytics={analytics} hasPlanBaseline={hasPlanBaseline} />
-      <VarianceSection analytics={analytics} hasPlanBaseline={hasPlanBaseline} />
+      <VarianceReport analytics={analytics} variant="history" />
     </div>
   );
 }
 
 function MonthSummary({
   analytics,
-  actualLabel,
   hasPlanBaseline,
 }: {
   analytics: MonthAnalytics;
-  actualLabel: string;
   hasPlanBaseline: boolean;
 }) {
   const rows: Array<[string, AmountComparison]> = [
@@ -52,21 +51,16 @@ function MonthSummary({
         <article key={label}>
           <span>{label}</span>
           <strong>{formatMoney(metric.actual_to_date, analytics.currency)}</strong>
-          <small>
-            {hasPlanBaseline
-              ? <><span>计划 {formatMoney(metric.planned, analytics.currency)}</span><span>差额 {formatMoney(metric.variance, analytics.currency)}</span></>
-              : `${actualLabel} · 无计划基准`}
-          </small>
+          {hasPlanBaseline && <small>
+            <span>计划 {formatMoney(metric.planned, analytics.currency)}</span>
+            <span>差额 {formatMoney(metric.variance, analytics.currency)}</span>
+          </small>}
         </article>
       ))}
       <article>
         <span>储蓄率</span>
         <strong>{formatPercent(analytics.actual_savings_rate_percent)}</strong>
-        <small>
-          {hasPlanBaseline
-            ? `冻结计划 ${formatPercent(analytics.planned_savings_rate_percent)}`
-            : `${actualLabel} · 无计划基准`}
-        </small>
+        {hasPlanBaseline && <small>冻结计划 {formatPercent(analytics.planned_savings_rate_percent)}</small>}
       </article>
     </section>
   );
@@ -198,7 +192,7 @@ function ProjectRanking({ analytics, hasPlanBaseline }: { analytics: MonthAnalyt
       </header>
       <section className="analysis-card ranking-card">
         <header className="ranking-card-header">
-          <div><h3>{flowLabel(flow)}项目对照</h3><span>计划、实际、占比与排名同屏</span></div>
+          <div><h3>{flowLabel(flow)}项目对照</h3>{hasFlowPlan && <span>计划、实际、占比与排名同屏</span>}</div>
           {flowProjects.length > 0 && <small>共 {flowProjects.length} 项 · 默认按实际金额排序</small>}
         </header>
         {flowProjects.length === 0 ? <p className="empty-copy">该月份没有{flowLabel(flow)}项目。</p> : <>
@@ -207,7 +201,7 @@ function ProjectRanking({ analytics, hasPlanBaseline }: { analytics: MonthAnalyt
               <caption className="sr-only">项目计划与实际对照数据</caption>
               <thead><tr>
                 <th>实际排名</th>
-                <th>项目 / 类别</th>
+                <th className="ranking-project-cell" scope="col">项目 / 类别</th>
                 {hasFlowPlan && <th><button aria-pressed={tableSort === "PLANNED"} className="table-sort-button" onClick={() => setTableSort("PLANNED")} type="button">计划金额</button></th>}
                 <th><button aria-pressed={tableSort === "ACTUAL" || !hasFlowPlan} className="table-sort-button" onClick={() => setTableSort("ACTUAL")} type="button">实际金额</button></th>
                 {hasFlowPlan && <th>偏差</th>}
@@ -246,13 +240,13 @@ function ProjectComparisonRow({
     <tr>
       <td className="ranking-rank-cell">
         <strong>{project.actual_rank === null ? "—" : `#${project.actual_rank}`}</strong>
-        {hasFlowPlan && <small>{rankComparisonLabel(project, hasPlan)}</small>}
+        {hasFlowPlan && hasPlan && <small>{rankComparisonLabel(project)}</small>}
       </td>
       <th className="ranking-project-cell" scope="row"><strong>{project.name}</strong><small>{categoryLabel(project.category)}</small></th>
       {hasFlowPlan && <td className="ranking-value-cell">
         {hasPlan
           ? <><strong>{formatMoney(project.planned_amount, currency)}</strong><small>{formatPercent(project.planned_share_percent)}</small></>
-          : <><strong>计划外</strong><small>无计划基准</small></>}
+          : <strong>计划外</strong>}
       </td>}
       <td className={`ranking-value-cell${project.actual_amount === null ? " ranking-value-missing" : ""}`}>
         {project.actual_amount === null
@@ -261,20 +255,10 @@ function ProjectComparisonRow({
       </td>
       {hasFlowPlan && <td className="ranking-value-cell">
         <strong>{hasPlan && project.actual_amount !== null ? formatMoney(project.variance_amount, currency) : "—"}</strong>
-        <small>{hasPlan ? varianceLabel(project.variance_effect, project.actual_amount) : "计划外项目"}</small>
+        {hasPlan && <small>{varianceLabel(project.variance_effect, project.actual_amount)}</small>}
       </td>}
       <td><Link className="history-row-action" to={`/monthly?month=${month}&item=${project.monthly_item_id}`}>调整条目</Link></td>
     </tr>
-  );
-}
-
-function VarianceSection({ analytics, hasPlanBaseline }: { analytics: MonthAnalytics; hasPlanBaseline: boolean }) {
-  if (!hasPlanBaseline) return null;
-  return (
-    <section className="analysis-card history-variance-card">
-      <header><div><p className="section-label">Variance Review</p><h2>重要偏差</h2></div><span>{analytics.important_variances.length} 项</span></header>
-      {analytics.important_variances.length === 0 ? <p className="empty-copy">该月份没有需要重点关注的已录入偏差。</p> : <div className="table-scroll"><table className="data-table"><thead><tr><th>项目</th><th>类别</th><th>计划</th><th>实际</th><th>差额</th></tr></thead><tbody>{analytics.important_variances.map((item) => <tr key={item.monthly_item_id}><th>{item.name}</th><td>{categoryLabel(item.category)}</td><td>{formatMoney(item.planned_amount, analytics.currency)}</td><td>{formatMoney(item.actual_amount, analytics.currency)}</td><td>{formatMoney(item.variance_amount, analytics.currency)}</td></tr>)}</tbody></table></div>}
-    </section>
   );
 }
 
@@ -303,8 +287,7 @@ function compareByPlannedRank(left: ProjectBreakdown, right: ProjectBreakdown) {
     || left.name.localeCompare(right.name, "zh-CN");
 }
 
-function rankComparisonLabel(project: ProjectBreakdown, hasPlan: boolean) {
-  if (!hasPlan) return project.actual_rank === null ? "计划外 · 未录入" : "计划外新增";
+function rankComparisonLabel(project: ProjectBreakdown) {
   if (project.actual_rank === null) return `计划 #${project.planned_rank} · 未录入`;
   const movement = project.planned_rank - project.actual_rank;
   if (movement > 0) return `计划 #${project.planned_rank} · ↑${movement}`;
@@ -320,7 +303,7 @@ function varianceLabel(effect: ProjectBreakdown["variance_effect"], actualAmount
       ? "需关注"
       : effect === "ON_PLAN"
         ? "符合计划"
-        : "无计划基准";
+        : null;
 }
 
 const chartLegendText = { color: "#64748b", fontSize: 11 };

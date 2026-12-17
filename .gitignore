@@ -6,6 +6,7 @@ target/
 src-tauri/gen/schemas/
 src-tauri/tauri.release.generated.conf.json
 coverage/
+output/branding/
 output/playwright/
 .DS_Store
 *.log
