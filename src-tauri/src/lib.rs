@@ -1,6 +1,7 @@
 mod application;
 mod application_updates;
 mod infrastructure;
+mod release_path;
 mod startup;
 
 use application::{
@@ -12,13 +13,13 @@ use application::{
     get_history_summary, get_loan, get_loan_month_summary, get_month_analytics,
     get_month_initialization_status, get_settings, get_special_project, get_startup_status,
     import_reference_rates, initialize_month, list_actual_entries, list_annual_category_items,
-    list_automatic_entry_policies, list_automatic_occurrences, list_exchange_rates,
-    list_existing_months, list_loans, list_monthly_items, list_plan_items, list_special_projects,
-    preview_loan_payment, preview_loan_schedule, preview_month, preview_plan_item,
-    resolve_automatic_entry_conflict, save_automatic_entry_policy, save_loan_advance,
-    save_loan_payment, save_loan_schedule, save_settings, save_special_allocation,
-    save_special_project, stop_plan_item, update_actual_entry, update_loan_metadata,
-    update_monthly_note, update_plan_item, upsert_exchange_rate,
+    list_annual_flow_items, list_automatic_entry_policies, list_automatic_occurrences,
+    list_exchange_rates, list_existing_months, list_loans, list_monthly_items, list_plan_items,
+    list_special_projects, preview_loan_payment, preview_loan_schedule, preview_month,
+    preview_plan_item, resolve_automatic_entry_conflict, save_automatic_entry_policy,
+    save_loan_advance, save_loan_payment, save_loan_schedule, save_settings,
+    save_special_allocation, save_special_project, stop_plan_item, update_actual_entry,
+    update_loan_metadata, update_monthly_note, update_plan_item, upsert_exchange_rate,
 };
 use application_updates::{
     cancel_software_update, check_software_update, download_and_install_software_update,
@@ -27,7 +28,7 @@ use application_updates::{
 };
 use startup::{
     NativeStartupService, exit_after_startup_failure, get_native_startup_status,
-    retry_native_startup,
+    open_required_release, retry_native_startup,
 };
 use std::path::{Path, PathBuf};
 use tauri::Manager;
@@ -116,6 +117,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_native_startup_status,
+            open_required_release,
             retry_native_startup,
             exit_after_startup_failure,
             create_loan,
@@ -174,6 +176,7 @@ pub fn run() {
             get_history_analytics,
             get_history_summary,
             list_annual_category_items,
+            list_annual_flow_items,
             get_budget_projection,
             get_software_update_preferences,
             set_software_update_auto_check,

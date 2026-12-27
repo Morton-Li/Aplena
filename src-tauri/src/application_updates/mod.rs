@@ -1,3 +1,4 @@
+mod releases;
 mod safe_macos;
 
 use std::{
@@ -20,8 +21,8 @@ use url::Url;
 
 use crate::infrastructure::Store;
 
-const UPDATE_ENDPOINT: &str =
-    "https://github.com/Morton-Li/Aplena/releases/latest/download/latest.json";
+use releases::{ReleaseSource, path_error};
+
 const UPDATE_PUBLIC_KEY_PLACEHOLDER: &str = "APLENA_UPDATER_PUBLIC_KEY_REQUIRED";
 const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(8);
 const UPDATE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -124,6 +125,8 @@ impl UpdateCheckOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SoftwareUpdateRelease {
     pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_series: Option<String>,
     pub notes: Option<String>,
     pub published_at: Option<String>,
     pub download_size_bytes: Option<u64>,
@@ -327,18 +330,10 @@ fn updater_public_key_is_valid(public_key: &str) -> bool {
         .is_some()
 }
 
-fn updater_endpoint() -> String {
-    #[cfg(debug_assertions)]
-    if let Ok(value) = std::env::var("APLENA_UPDATER_TEST_ENDPOINT") {
-        return value;
-    }
-
-    UPDATE_ENDPOINT.to_owned()
-}
-
-fn release_from_update(update: &Update) -> SoftwareUpdateRelease {
+fn release_from_update(update: &Update, next_series: Option<String>) -> SoftwareUpdateRelease {
     SoftwareUpdateRelease {
         version: update.version.clone(),
+        next_series,
         notes: update.body.clone(),
         published_at: update.date.map(|date| date.to_string()),
         download_size_bytes: manifest_download_size(&update.raw_json, update.download_url.as_str()),
@@ -444,15 +439,55 @@ fn attach_install_diagnostic(
 
 async fn fetch_update_candidate<R: Runtime>(
     app: &AppHandle<R>,
-) -> Result<Option<Update>, SoftwareUpdateError> {
-    fetch_update_candidate_with(
+    source: &ReleaseSource,
+    target: &str,
+) -> Result<Option<PendingUpdate>, SoftwareUpdateError> {
+    let current = &app.package_info().version;
+    let releases = source.load().await?;
+    let Some(version) = releases.update(current).map_err(|_| path_error())? else {
+        return Ok(None);
+    };
+    let archive = source.archive(version, target)?;
+    let update = fetch_update_candidate_with(
         app,
-        &updater_endpoint(),
+        &source.manifest(version),
         updater_public_key(),
         UPDATE_CHECK_TIMEOUT,
-        None,
+        Some(target),
     )
-    .await
+    .await?
+    .filter(|update| {
+        update.version == version.to_string()
+            && update.download_url.as_str() == archive
+            && !update.signature.trim().is_empty()
+    })
+    .ok_or_else(|| {
+        SoftwareUpdateError::new("UPDATE_MANIFEST_INVALID", "error.update_manifest_invalid")
+    })?;
+    let next_series = releases
+        .update(version)
+        .ok()
+        .flatten()
+        .map(|next| format!("{}.{}", next.major, next.minor));
+    let release = release_from_update(&update, next_series);
+    Ok(Some(PendingUpdate { update, release }))
+}
+
+async fn confirm_update_step(
+    source: &ReleaseSource,
+    current: &Version,
+    selected: &str,
+) -> Result<(), SoftwareUpdateError> {
+    let releases = source.load().await?;
+    let step = releases.update(current).map_err(|_| path_error())?;
+    if step.is_some_and(|v| v.to_string() == selected) {
+        Ok(())
+    } else {
+        Err(SoftwareUpdateError::new(
+            "UPDATE_PATH_CHANGED",
+            "error.update_path_changed",
+        ))
+    }
 }
 
 async fn fetch_update_candidate_with<R: Runtime>(
@@ -567,25 +602,18 @@ pub async fn check_software_update(
     }
     service.emit_status(&app).await;
 
-    let check_result = fetch_update_candidate(&app).await;
+    let check_result = fetch_update_candidate(
+        &app,
+        &ReleaseSource::github(),
+        &tauri_plugin_updater::target().unwrap_or_default(),
+    )
+    .await;
     let (next_state, outcome, operation_error) = match check_result {
-        Ok(Some(update)) => {
-            let parsed = Version::parse(&update.version).ok();
-            if parsed.as_ref().is_none_or(|version| {
-                !version.pre.is_empty()
-                    || Version::parse(&update.current_version)
-                        .is_ok_and(|current| version <= &current)
-            }) {
-                (RuntimeState::Idle, UpdateCheckOutcome::UpToDate, None)
-            } else {
-                let release = release_from_update(&update);
-                (
-                    RuntimeState::Available(PendingUpdate { update, release }),
-                    UpdateCheckOutcome::UpdateAvailable,
-                    None,
-                )
-            }
-        }
+        Ok(Some(pending)) => (
+            RuntimeState::Available(pending),
+            UpdateCheckOutcome::UpdateAvailable,
+            None,
+        ),
         Ok(None) => (RuntimeState::Idle, UpdateCheckOutcome::UpToDate, None),
         Err(error) => (RuntimeState::Idle, UpdateCheckOutcome::Failed, Some(error)),
     };
@@ -724,6 +752,23 @@ pub async fn download_and_install_software_update(
             return Err(error);
         }
     };
+
+    // A patch may have appeared since the check, even during download.
+    // Discard a stale selection instead of silently switching installers.
+    if let Err(error) = confirm_update_step(
+        &ReleaseSource::github(),
+        &app.package_info().version,
+        &pending.release.version,
+    )
+    .await
+    {
+        let mut runtime = service.runtime.lock().await;
+        runtime.state = RuntimeState::Idle;
+        runtime.last_error = Some(error.clone());
+        drop(runtime);
+        service.emit_status(&app).await;
+        return Err(error);
+    }
 
     {
         let mut runtime = service.runtime.lock().await;
@@ -969,7 +1014,12 @@ mod tests {
     }
 
     fn mock_app() -> tauri::App<tauri::test::MockRuntime> {
+        mock_app_at("0.1.0")
+    }
+
+    fn mock_app_at(current: &str) -> tauri::App<tauri::test::MockRuntime> {
         let mut context = mock_context(noop_assets());
+        context.package_info_mut().version = current.parse().unwrap();
         context.config_mut().plugins.0.insert(
             "updater".to_owned(),
             serde_json::json!({
@@ -985,6 +1035,135 @@ mod tests {
             )
             .build(context)
             .expect("build mock updater app")
+    }
+
+    fn json_response(value: serde_json::Value) -> TestResponse {
+        TestResponse {
+            status: "200 OK",
+            content_type: "application/json",
+            body: serde_json::to_vec(&value).unwrap(),
+            delay: Duration::ZERO,
+        }
+    }
+
+    fn stable(tag: &str) -> serde_json::Value {
+        serde_json::json!({"tag_name":tag, "draft":false,"prerelease":false,"published_at":"2026-01-01T00:00:00Z"})
+    }
+
+    fn source(base: &str) -> super::ReleaseSource {
+        super::ReleaseSource {
+            api: format!("{base}/releases"),
+            downloads: format!("{base}/download"),
+        }
+    }
+
+    #[tokio::test]
+    async fn paginated_list_pins_one_step_and_rechecks_it_before_installing() {
+        use serde_json::json;
+        let (base, server) = serve(|base| {
+            let mut first = vec![stable("v1.4.1"), stable("v1.3.9")];
+            for key in ["draft", "prerelease"] {
+                let mut excluded = stable("v1.3.50");
+                excluded[key] = json!(true);
+                first.push(excluded);
+            }
+            let mut unpublished = stable("v1.3.60");
+            unpublished["published_at"] = json!(null);
+            first.push(unpublished);
+            first.resize(100, stable("v1.3.20-beta.1"));
+            vec![
+                json_response(json!(first)),
+                json_response(json!([stable("v1.3.10")])),
+                json_response(json!({
+                    "version": "1.3.10",
+                    "platforms": {"darwin-aarch64": {
+                        "url":format!("{base}/download/v1.3.10/Aplena-v1.3.10-macos-arm64.app.tar.gz"),
+                        "signature":TEST_SIGNATURE
+                    }}
+                })),
+                json_response(json!([stable("v1.3.10"), stable("v1.4.1")])),
+                json_response(json!([stable("v1.3.11"), stable("v1.4.1")])),
+            ]
+        });
+        let source = source(&base);
+        let app = mock_app_at("1.3.9");
+        let chosen = super::fetch_update_candidate(app.handle(), &source, "darwin-aarch64")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(chosen.release.version, "1.3.10");
+        assert_eq!(chosen.release.next_series.as_deref(), Some("1.4"));
+        assert_eq!(
+            source.manifest(&"1.3.10".parse().unwrap()),
+            format!("{base}/download/v1.3.10/latest.json")
+        );
+        let current = "1.3.10".parse().unwrap();
+        super::confirm_update_step(&source, &current, "1.4.1")
+            .await
+            .unwrap();
+        let error = super::confirm_update_step(&source, &current, "1.4.1")
+            .await
+            .unwrap_err();
+        assert_eq!(error.error_code, "UPDATE_PATH_CHANGED");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn pinned_manifest_cannot_substitute_another_version_or_archive() {
+        use serde_json::json;
+        for (version, archive) in [("1.5.0", "1.5.0"), ("1.4.1", "1.5.0"), ("1.4.1", "1.4.1")] {
+            let (base, server) = serve(|base| {
+                vec![
+                    json_response(json!([
+                        stable("v1.3.9"),
+                        stable("v1.4.1"),
+                        stable("v1.5.0")
+                    ])),
+                    json_response(json!({
+                        "version": version, "platforms": {"darwin-x86_64": {
+                            "url":format!("{base}/download/v{archive}/Aplena-v{archive}-macos-x86_64.app.tar.gz"),
+                            "signature":TEST_SIGNATURE
+                        }}
+                    })),
+                ]
+            });
+            let app = mock_app_at("1.3.9");
+            let result =
+                super::fetch_update_candidate(app.handle(), &source(&base), "darwin-x86_64").await;
+            if version == "1.4.1" && version == archive {
+                assert_eq!(result.unwrap().unwrap().release.version, "1.4.1");
+            } else {
+                assert_eq!(result.err().unwrap().error_code, "UPDATE_MANIFEST_INVALID");
+            }
+            server.join().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn incomplete_or_rate_limited_catalogue_does_not_fall_back_to_latest() {
+        for (status, code) in [
+            ("429 Too Many Requests", "UPDATE_RELEASES_LIMITED"),
+            ("500 Internal Server Error", "UPDATE_CHECK_NETWORK_FAILED"),
+            ("200 OK", "UPDATE_PATH_UNAVAILABLE"),
+        ] {
+            let (base, server) = serve(|_| {
+                vec![
+                    json_response(serde_json::json!(vec![stable("v1.4.0"); 100])),
+                    TestResponse {
+                        status,
+                        ..json_response(serde_json::json!({"error":"invalid response"}))
+                    },
+                ]
+            });
+            let app = mock_app_at("1.3.1");
+            let error =
+                super::fetch_update_candidate(app.handle(), &source(&base), "darwin-aarch64")
+                    .await
+                    .err()
+                    .unwrap();
+            assert_eq!(error.error_code, code);
+            server.join().unwrap();
+        }
     }
 
     #[test]

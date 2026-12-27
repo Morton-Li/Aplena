@@ -138,6 +138,7 @@
   font-size: 15px;
 }
 
+.software-update-step,
 .software-update-notes,
 .software-update-confirm p,
 .software-update-restart-dialog p {

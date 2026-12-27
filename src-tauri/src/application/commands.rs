@@ -244,6 +244,15 @@ pub async fn list_annual_category_items(
 }
 
 #[tauri::command]
+pub async fn list_annual_flow_items(
+    service: State<'_, FinanceService>,
+    year: String,
+    flow_type: String,
+) -> Result<Vec<MonthlyItemDto>, AppError> {
+    service.list_annual_flow_items(year, flow_type).await
+}
+
+#[tauri::command]
 pub async fn create_manual_monthly_item(
     service: State<'_, FinanceService>,
     input: ManualMonthlyItemInputDto,

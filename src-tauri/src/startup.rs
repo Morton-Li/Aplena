@@ -1,3 +1,5 @@
+mod upgrade;
+
 use std::{io::Write, path::Path};
 
 use serde::Serialize;
@@ -60,6 +62,7 @@ pub struct NativeStartupStatus {
     pub diagnostic_saved: bool,
     // For the local recovery screen only; never include this in diagnostics.
     pub data_location: Option<String>,
+    pub required_version: Option<String>,
 }
 
 #[derive(Default)]
@@ -76,21 +79,54 @@ fn database_failure_code(error: &StoreError) -> &'static str {
     }
 }
 
+#[derive(Debug)]
+struct StartupFailure {
+    stage: &'static str,
+    code: &'static str,
+    required_version: Option<String>,
+}
+
+impl StartupFailure {
+    fn new(stage: &'static str, code: &'static str) -> Self {
+        Self {
+            stage,
+            code,
+            required_version: None,
+        }
+    }
+
+    fn storage() -> Self {
+        Self::new("data_directory", "DATABASE_STORAGE_PERMISSIONS_FAILED")
+    }
+
+    fn database(error: StoreError) -> Self {
+        Self::new("database_open", database_failure_code(&error))
+    }
+}
+
 async fn prepare_services(
     directory: &Path,
-) -> Result<(FinanceService, SoftwareUpdateService), (&'static str, &'static str)> {
-    std::fs::create_dir_all(directory)
-        .map_err(|_| ("data_directory", "DATABASE_STORAGE_PERMISSIONS_FAILED"))?;
-    let store = open_database(&directory.join("aplena.sqlite3"))
+    version: &semver::Version,
+    tags: &str,
+) -> Result<(FinanceService, SoftwareUpdateService), StartupFailure> {
+    std::fs::create_dir_all(directory).map_err(|_| StartupFailure::storage())?;
+    let database = directory.join("aplena.sqlite3");
+    let marker = upgrade::preflight(&database, version, tags).await?;
+    let store = open_database(&database)
         .await
-        .map_err(|error| ("database_open", database_failure_code(&error)))?;
+        .map_err(StartupFailure::database)?;
     let updates = SoftwareUpdateService::new(store.clone());
     let finance = FinanceService::new(store).map_err(|_| {
-        (
+        StartupFailure::new(
             "financial_service",
             "FINANCIAL_SERVICE_INITIALIZATION_FAILED",
         )
     })?;
+    if let Some(marker) = marker {
+        marker
+            .save(directory)
+            .map_err(|_| StartupFailure::storage())?;
+    }
     finance.initialize_on_startup().await;
     Ok((finance, updates))
 }
@@ -105,8 +141,18 @@ pub(crate) async fn initialize(app: &AppHandle) -> NativeStartupStatus {
     }
     let directory = crate::app_data_dir(app).ok();
     let result = match &directory {
-        Some(directory) => prepare_services(directory).await,
-        None => Err(("data_directory", "STARTUP_DATA_LOCATION_INVALID")),
+        Some(directory) => {
+            prepare_services(
+                directory,
+                &app.package_info().version,
+                option_env!("APLENA_RELEASE_TAGS").unwrap_or_default(),
+            )
+            .await
+        }
+        None => Err(StartupFailure::new(
+            "data_directory",
+            "STARTUP_DATA_LOCATION_INVALID",
+        )),
     };
     match result {
         Ok((finance, updates)) => {
@@ -121,7 +167,11 @@ pub(crate) async fn initialize(app: &AppHandle) -> NativeStartupStatus {
                 crate::application_updates::cleanup_stale_update_backups(&app);
             });
         }
-        Err((stage, code)) => {
+        Err(StartupFailure {
+            stage,
+            code,
+            required_version,
+        }) => {
             let diagnostic =
                 SafeDiagnostic::new(stage, code, &app.package_info().version.to_string());
             let diagnostic_saved = directory
@@ -132,6 +182,7 @@ pub(crate) async fn initialize(app: &AppHandle) -> NativeStartupStatus {
                 diagnostic: Some(diagnostic),
                 diagnostic_saved,
                 data_location: directory.map(|directory| directory.display().to_string()),
+                required_version,
             };
         }
     }
@@ -148,6 +199,31 @@ pub async fn get_native_startup_status(
 #[tauri::command]
 pub async fn retry_native_startup(app: AppHandle) -> Result<NativeStartupStatus, String> {
     Ok(initialize(&app).await)
+}
+
+/// The webview cannot supply the destination or launch an arbitrary application.
+#[tauri::command]
+pub async fn open_required_release(service: State<'_, NativeStartupService>) -> Result<(), String> {
+    let version = service
+        .status
+        .lock()
+        .await
+        .required_version
+        .clone()
+        .ok_or_else(|| "NO_REQUIRED_RELEASE".to_owned())?;
+    #[cfg(target_os = "macos")]
+    if std::process::Command::new("/usr/bin/open")
+        .arg(format!(
+            "https://github.com/Morton-Li/Aplena/releases/tag/v{version}"
+        ))
+        .status()
+        .is_ok_and(|status| status.success())
+    {
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = version;
+    Err("RELEASE_PAGE_UNAVAILABLE".to_owned())
 }
 
 #[tauri::command]
@@ -180,13 +256,22 @@ mod tests {
         sqlx::query("INSERT INTO _sqlx_migrations (version,description,installed_on,success,checksum,execution_time) VALUES (?, 'future', CURRENT_TIMESTAMP, 1, X'00', 0)")
             .bind(latest + 1).execute(store.pool()).await.unwrap();
         store.close().await;
-        let failed = prepare_services(fixture.path()).await;
+        let current = semver::Version::new(1, 3, 1);
+        let failed = prepare_services(fixture.path(), &current, "").await;
         assert!(matches!(
             failed,
-            Err(("database_open", "DATABASE_SCHEMA_TOO_NEW"))
+            Err(StartupFailure {
+                stage: "database_open",
+                code: "DATABASE_SCHEMA_TOO_NEW",
+                ..
+            })
         ));
         // A retry still refuses the same DB; it neither resets nor downgrades it.
-        assert!(prepare_services(fixture.path()).await.is_err());
+        assert!(
+            prepare_services(fixture.path(), &current, "")
+                .await
+                .is_err()
+        );
         let mut connection =
             sqlx::SqliteConnection::connect(&format!("sqlite://{}", path.display()))
                 .await
@@ -203,9 +288,10 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let location = fixture.path().join("data");
         std::fs::write(&location, b"blocking file").unwrap();
-        assert!(prepare_services(&location).await.is_err());
+        let current = semver::Version::new(1, 3, 1);
+        assert!(prepare_services(&location, &current, "").await.is_err());
         std::fs::remove_file(&location).unwrap();
-        assert!(prepare_services(&location).await.is_ok());
+        assert!(prepare_services(&location, &current, "").await.is_ok());
     }
 
     #[test]

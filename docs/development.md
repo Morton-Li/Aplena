@@ -108,6 +108,12 @@ cargo test --workspace --locked
 
 此签名不属于 Apple Developer ID 信任链，不表示公证、stapling 或 Hardened Runtime 已具备。macOS 安全提示仍可能出现；ad-hoc 本机构建也不能作为生产证书证据。
 
+### 分步更新与手动升级
+
+正式标签的元数据任务通过 [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#list-releases) 分页取得已公开且非预发布的版本标签，两个架构共享 `APLENA_RELEASE_TAGS` 编译输入。应用用这份列表离线检查手动升级路径，版本选择代码按严格稳定版本格式过滤并按系列取最高补丁号。历史过渡版本的安装包、清单和签名应保留可下载。未设置发行历史且无法确定跨系列路径时，正式版停止打开旧账本。
+
+打包配置不提供通用更新地址。运行时由 Rust 指定唯一目标标签的清单地址。发行工作流仍发布并验证全局 `latest.json` 以支持已发布的旧客户端。验证时分别覆盖需要先安装当前系列的补丁、进入相邻系列、直接安装跳级、下载期间发布新补丁和离线重开。手动跨主版本要从前一主版本最后一个系列的最高补丁进入新主版本的首个系列。
+
 ### Updater 签名
 
 Updater 使用独立的 minisign 密钥。严格标签需在 `codesign` environment 提供：

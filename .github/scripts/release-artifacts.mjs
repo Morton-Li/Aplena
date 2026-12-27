@@ -5,8 +5,6 @@ import { createHash } from "node:crypto";
 
 export const STRICT_SEMVER_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 export const RELEASE_REPOSITORY = "Morton-Li/Aplena";
-export const RELEASE_UPDATER_ENDPOINT =
-  "https://github.com/Morton-Li/Aplena/releases/latest/download/latest.json";
 
 const ARCHITECTURES = [
   { artifact: "arm64", platform: "darwin-aarch64" },
@@ -71,7 +69,8 @@ export function buildTauriReleaseConfig(baseConfig, publicKey) {
     plugins: {
       updater: {
         pubkey: publicKey,
-        endpoints: [RELEASE_UPDATER_ENDPOINT],
+        // Rust supplies the exact tag after checking the current release series.
+        endpoints: [],
       },
     },
   };

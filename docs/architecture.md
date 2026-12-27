@@ -176,13 +176,16 @@ React 页面 → Tauri IPC → FinanceService → 纯领域规则
 - 项目差额仅在有计划基准和实际时计算。总览和月报共用的 `important_variances` 先筛选 `UNFAVORABLE`，再按差额绝对值降序取前五项。完整项目列表仍保留各方向的差额。计划额为零时不计算完成率。
 - 月度与年度储蓄率统一在收入大于零时计算。分类与项目占比也要求对应方向的合计大于零；非正合计返回空值，负收入、净退款和负结余金额仍完整保留。共用边界夹具位于 `src/test/fixtures/analytics-ratios.json`。
 - 年度指标只汇总已有月度 DTO，未录月份保持缺失。储蓄率达成率使用年度净结余与收入的整数交叉乘积，在最后一步舍入。饼图仅展示正额，表格保留完整数据。
-- 打开年度分类排名时，`list_annual_category_items` 按年份和类别一次读取月度项目及净实际。[`annualRanking.ts`](../src/features/history/annualRanking.ts) 按周期规则或专项 ID 合并，缺少来源时保留独立项目。排序与展开复用同一份数据。月度写入和自动检查按变更年份刷新排名，删除规则、更新专项或借贷时刷新相关的年度排名缓存。
+- 打开年度排名时，`list_annual_flow_items` 按年份和收支方向读取全部类别，`list_annual_category_items` 按年份和单个类别读取。两者共用一次按月度项目聚合净实际的查询。[`annualRanking.ts`](../src/features/history/annualRanking.ts) 在当前范围内按周期规则或专项 ID 合并，缺少来源时保留独立项目，占比按该范围的实际或计划合计重算。排序、合并和展开复用已读取的数据。
+- 年度排名以年份和查询范围区分缓存。月度写入和自动检查按变更年份同时刷新综合排名与分类排名，删除规则、更新专项或借贷时刷新相关的年度排名缓存。
 
 历史“调整该月数据”和“调整条目”以月份/项目 UUID 打开同一月度工作台，复用实际 CRUD。查询键区分月度项目、实际、预览、分析、月份列表、专项、借贷和下月投影。用户财务写入后失效相关查询；自动检查返回发生变化的月份和初始化标记，只刷新受影响的月份，发生槽直接更新缓存。跨日额外刷新借贷状态、计息和下月预算，无变化的分钟检查不重复刷新全部财务查询。单条自动规则独立提交。若检查中途异常而无法确定已提交范围，先将相关财务查询标为过期并重读活跃页面，后续重试沿用已入账记录。入口见 [`refreshFinancialQueries.ts`](../src/features/automatic/refreshFinancialQueries.ts)。
 
 ## 存储、IPC 与安全
 
-启动解析应用数据目录并打开 `aplena.sqlite3`，使用外键、WAL、`synchronous=NORMAL`、5 秒 busy timeout 及最多 5 条连接。Unix 下目录设为 `0700`，数据库及已有 WAL/SHM 设为 `0600`。检查成功迁移版本后执行嵌入迁移；未来版本、校验和不匹配或迁移失败会阻止进入业务流程。独立启动服务保留故障窗口，显示安全错误分类、数据位置和可复制诊断，可重试或退出；成功打开后才注册财务服务。
+启动时先以只读连接核对已有 `aplena.sqlite3` 的完整 SQLx 迁移前缀、成功状态和校验和。[启动版本检查](../src-tauri/src/startup/upgrade.rs) 使用安装包内的发行记录和本地上次打开版本决定是否可继续。缺少必要版本时，启动页提供该版本的 GitHub 下载入口，不创建可写连接池。下载入口由原生端根据当前启动状态构造，WebView 无权指定 URL。高版本库和异常历史走原有错误处理，不引导降级。
+
+检查通过后才建立可写连接并执行嵌入迁移。连接使用外键、WAL、`synchronous=NORMAL`、5 秒 busy timeout 及最多 5 条连接。Unix 下目录设为 `0700`，数据库及已有 WAL/SHM 设为 `0600`。正式版在数据库打开和财务服务构造成功后原子保存 `aplena-opened-version.json`，只记录应用版本号和 schema。重开同版本无需改写该文件。启动失败时保留故障窗口、数据位置和可复制诊断。
 
 数据库未静态加密。权限和操作系统账户是当前保护边界，SQLCipher/系统凭据集成为未来候选。[开发文档](development.md)说明隔离冒烟目录与受控旧库转换，不能拿真实用户库测试。
 
@@ -190,7 +193,7 @@ IPC 实际注册表在 [`lib.rs`](../src-tauri/src/lib.rs)，DTO 与错误协议
 
 [`capabilities/main.json`](../src-tauri/capabilities/main.json) 只开放最小窗口能力，不向 WebView 开放 updater、shell 或任意文件系统插件权限。CSP 允许前端读取 ECB 汇率，软件更新网络请求由 Rust 执行；财务数据不上传。
 
-更新服务使用独立互斥状态机，阶段包括检查、可更新、下载、验签、安装、等待重启；通过 `software-update://status` 事件发送进度。它只接受受限 HTTPS GitHub Releases 端点及比当前版本新的稳定 SemVer。插件负责下载和 minisign 验签，仓库内 macOS 安装器在同卷验证应用身份并以 `RENAME_SWAP` 交换；不采用双重 rename、AppleScript 或提权回退。签名与发行检查见[开发、构建与发行](development.md)。
+更新服务使用独立互斥状态机，通过 `software-update://status` 事件发送进度。[版本选择](../src-tauri/src/release_path.rs) 使用[分页查询](../src-tauri/src/application_updates/releases.rs)得到的公开稳定版本，先取当前系列的最高补丁，再进入同一主版本内的相邻系列。服务只请求目标标签的 `releases/download/vX.Y.Z/latest.json`，核对清单版本和当前架构的精确归档地址。插件完成下载和 minisign 验签后，服务再次查询发行列表。请求失败或目标改变时停止安装。macOS 安装器在同卷验证应用身份并以 `RENAME_SWAP` 交换。签名与发行检查见[开发、构建与发行](development.md)。
 
 ## 验证位置
 

@@ -38,6 +38,8 @@ The Rust application is built with Tauri 2.11.5, SQLx 0.9.0, rust_decimal 1.42.1
 | Component | Locked version | License |
 |---|---:|---|
 | Tauri updater plugin | 2.11.0 | Apache-2.0 OR MIT |
+| reqwest | 0.13.4 | MIT OR Apache-2.0 |
+| rustls | 0.23.44 | Apache-2.0 OR ISC OR MIT |
 | minisign-verify | 0.2.5 | MIT |
 | flate2 | 1.1.9 | MIT OR Apache-2.0 |
 | tar | 0.4.46 | MIT OR Apache-2.0 |

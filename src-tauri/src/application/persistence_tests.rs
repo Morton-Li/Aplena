@@ -2950,7 +2950,7 @@ async fn supplied_clock_controls_projection_and_cross_year_startup() {
 }
 
 #[tokio::test]
-async fn annual_category_items_read_only_matching_months_with_sources_and_signed_actuals() {
+async fn annual_rankings_read_only_matching_year_and_scope_with_sources_and_signed_actuals() {
     let service = test_service().await;
     let category = "ESSENTIAL_EXPENSE";
     let rule = service
@@ -2987,7 +2987,13 @@ async fn annual_category_items_read_only_matching_months_with_sources_and_signed
             .await
             .unwrap();
     }
-    for code in [category, "DISCRETIONARY_BUDGET"] {
+    for code in [
+        category,
+        "DISCRETIONARY_BUDGET",
+        "FIXED_COMMITMENT_EXPENSE",
+        "FIXED_INCOME",
+        "VARIABLE_INCOME",
+    ] {
         service
             .create_manual_monthly_item(ManualMonthlyItemInputDto {
                 month: "2024-06".into(),
@@ -3023,10 +3029,38 @@ async fn annual_category_items_read_only_matching_months_with_sources_and_signed
         assert_eq!(row.source_plan_item_id.as_deref(), Some(rule.id.as_str()));
         assert_eq!(row.planned_amount, "120.00");
     }
+    let expenses = service
+        .list_annual_flow_items("2024".into(), "EXPENSE".into())
+        .await
+        .unwrap();
+    assert_eq!(expenses.len(), 5);
+    assert!(
+        expenses
+            .iter()
+            .all(|row| row.flow_type == "EXPENSE" && row.month.starts_with("2024-"))
+    );
+    for row in &rows {
+        let same = expenses.iter().find(|item| item.id == row.id).unwrap();
+        assert_eq!(same.actual_amount, row.actual_amount);
+        assert_eq!(same.source_plan_item_id, row.source_plan_item_id);
+    }
+    let income = service
+        .list_annual_flow_items("2024".into(), "INCOME".into())
+        .await
+        .unwrap();
+    assert_eq!(income.len(), 2);
+    assert!(
+        income
+            .iter()
+            .all(|row| row.flow_type == "INCOME" && row.actual_amount.is_none())
+    );
+    for code in ["FIXED_INCOME", "VARIABLE_INCOME"] {
+        assert!(income.iter().any(|row| row.category == code));
+    }
 }
 
 #[tokio::test]
-async fn annual_category_items_validate_year_and_category() {
+async fn annual_rankings_validate_year_category_and_flow() {
     let service = test_service().await;
     for year in ["0000", "123", "+123", "2024-01", "10000", "２０２４"] {
         let error = service
@@ -3042,6 +3076,17 @@ async fn annual_category_items_validate_year_and_category() {
         .unwrap_err();
     assert_eq!(error.error_code, "INVALID_CATEGORY");
     assert_eq!(error.field.as_deref(), Some("category"));
+    let error = service
+        .list_annual_flow_items("2024".into(), "FIXED_INCOME".into())
+        .await
+        .unwrap_err();
+    assert_eq!(error.error_code, "INVALID_FLOW_TYPE");
+    assert_eq!(error.field.as_deref(), Some("flowType"));
+    let error = service
+        .list_annual_flow_items("2024-01".into(), "INCOME".into())
+        .await
+        .unwrap_err();
+    assert_eq!(error.field.as_deref(), Some("year"));
     for year in ["0001", "9999"] {
         assert!(
             service
