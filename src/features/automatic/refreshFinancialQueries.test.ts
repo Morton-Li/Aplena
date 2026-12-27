@@ -9,9 +9,11 @@ import { refreshAutomaticChanges, refreshFinancialQueries } from "./refreshFinan
 it("refreshes shared facts for the edited month without expiring loans or unrelated history details", async () => {
   const client = new QueryClient();
   const changed = [queryKeys.monthly("2026-11"), queryKeys.monthAnalytics("2026-11"),
-    specialQueryKeys.projects, queryKeys.historySummary, queryKeys.annualCategoryItems("2026", "FIXED_INCOME")];
+    specialQueryKeys.projects, queryKeys.historySummary, queryKeys.annualItems("2026", { category: "FIXED_INCOME" }),
+    queryKeys.annualItems("2026", { flowType: "INCOME" }), queryKeys.annualItems("2026", { flowType: "EXPENSE" })];
   const untouched = [queryKeys.monthly("2026-10"), loanQueryKeys.month("2026-11"), loanQueryKeys.list,
-    queryKeys.budgetProjection, queryKeys.annualCategoryItems("2025", "FIXED_INCOME")];
+    queryKeys.budgetProjection, queryKeys.annualItems("2025", { category: "FIXED_INCOME" }),
+    queryKeys.annualItems("2025", { flowType: "INCOME" })];
   for (const key of [...changed, ...untouched]) client.setQueryData(key, {});
   await refreshFinancialQueries(client, { kind: "monthly", month: "2026-11" });
   for (const key of changed) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
@@ -20,12 +22,14 @@ it("refreshes shared facts for the edited month without expiring loans or unrela
 
 it("refreshes annual rankings for posted months and detached plan sources", async () => {
   const client = new QueryClient();
-  const previous = queryKeys.annualCategoryItems("2025", "ESSENTIAL_EXPENSE");
-  const current = queryKeys.annualCategoryItems("2026", "ESSENTIAL_EXPENSE");
+  const previous = queryKeys.annualItems("2025", { flowType: "EXPENSE" });
+  const current = queryKeys.annualItems("2026", { category: "ESSENTIAL_EXPENSE" });
+  const currentFlow = queryKeys.annualItems("2026", { flowType: "EXPENSE" });
   const loanMonth = loanQueryKeys.month("2026-10");
-  for (const key of [current, previous, loanMonth]) client.setQueryData(key, []);
+  for (const key of [current, currentFlow, previous, loanMonth]) client.setQueryData(key, []);
   await refreshAutomaticChanges(client, ["2026-09", "2026-10"], false, false);
   expect(client.getQueryState(current)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(currentFlow)?.isInvalidated).toBe(true);
   expect(client.getQueryState(previous)?.isInvalidated).toBe(false);
   expect(client.getQueryState(loanMonth)?.isInvalidated).toBe(false);
   await refreshFinancialQueries(client, { kind: "rule", deleted: true });

@@ -9,6 +9,7 @@ interface DialogProps {
   onClose: () => void;
   children: ReactNode;
   eyebrow?: string;
+  headerActions?: ReactNode;
   footer?: ReactNode;
   size?: "standard" | "wide";
   className?: string;
@@ -19,6 +20,7 @@ export function Dialog({
   onClose,
   children,
   eyebrow,
+  headerActions,
   footer,
   size = "standard",
   className,
@@ -60,6 +62,7 @@ export function Dialog({
             {eyebrow && <p className="section-label">{eyebrow}</p>}
             <h2 id={titleId}>{title}</h2>
           </div>
+          {headerActions}
           <button className="icon-button" type="button" aria-label="关闭" onClick={onClose}>×</button>
         </header>
         <div className="dialog-body"><FinanceRefreshNotice />{children}</div>

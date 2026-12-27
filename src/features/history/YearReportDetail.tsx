@@ -1,20 +1,24 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
+import type { AnnualFlow, AnnualItemScope } from "../../shared/api/finance";
 import { AmountShareChart } from "../../shared/components/AmountShareChart";
 import { AnalyticsChart } from "../../shared/components/AnalyticsChart";
 import { ChartDataFlip } from "../../shared/components/ChartDataFlip";
 import { decimalValue, formatMoney, formatPercent, monthLabel } from "../../shared/formatting/finance";
 import { categoryLabel, flowLabel } from "../../shared/formatting/labels";
-import { AnnualCategoryRanking } from "./AnnualCategoryRanking";
-import type { RankingBasis } from "./annualRanking";
+import { AnnualRankingDialog } from "./AnnualRankingDialog";
+import { annualCategoryColors, type RankingBasis } from "./annualRanking";
 import type { HistoryYearGroup } from "./historyYearGroups";
 
+type RankingRequest = { scope: AnnualItemScope; basis: RankingBasis };
+
 export function YearReportDetail({ group }: { group: HistoryYearGroup }) {
+  const [ranking, setRanking] = useState<RankingRequest | null>(null);
   const hasPlan = group.plannedMonthCount > 0;
   const metrics = [
-    { name: "总收入", actual: formatMoney(group.actualIncome, group.currency), planned: formatMoney(group.plannedIncome, group.currency), completion: group.incomeCompletionPercent },
-    { name: "总支出", actual: formatMoney(group.actualExpense, group.currency), planned: formatMoney(group.plannedExpense, group.currency), completion: group.expenseCompletionPercent },
+    { name: "总收入", flow: "INCOME" as const, actual: formatMoney(group.actualIncome, group.currency), planned: formatMoney(group.plannedIncome, group.currency), completion: group.incomeCompletionPercent },
+    { name: "总支出", flow: "EXPENSE" as const, actual: formatMoney(group.actualExpense, group.currency), planned: formatMoney(group.plannedExpense, group.currency), completion: group.expenseCompletionPercent },
     { name: "净结余", actual: formatMoney(group.actualNetBalance, group.currency), planned: formatMoney(group.plannedNetBalance, group.currency), completion: group.netBalanceCompletionPercent },
     { name: "储蓄率", actual: formatPercent(group.actualSavingsRatePercent), planned: formatPercent(group.plannedSavingsRatePercent), completion: group.savingsRateCompletionPercent },
   ];
@@ -22,7 +26,11 @@ export function YearReportDetail({ group }: { group: HistoryYearGroup }) {
     <p className="history-report-note">已收录 {group.monthCount} 个月，其中 {group.actualMonthCount} 个月有实际记录、{group.plannedMonthCount} 个月有计划基准。全年指标仅汇总已收录月份，未录入数据保留为空；储蓄率按全年净结余 ÷ 全年收入计算。</p>
     <section className="history-summary" aria-label={`${group.year} 年核心指标`}>
       {metrics.map((metric) => <article key={metric.name}>
-        <span>{metric.name}</span><strong>{metric.actual}</strong>
+        <div className="annual-metric-label">
+          <span>{metric.name}</span>
+          {metric.flow && <FlowRankingButton flow={metric.flow} onOpen={setRanking} />}
+        </div>
+        <strong>{metric.actual}</strong>
         <small>{hasPlan ? `计划 ${metric.planned}` : "无计划基准"}</small>
       </article>)}
     </section>
@@ -40,12 +48,30 @@ export function YearReportDetail({ group }: { group: HistoryYearGroup }) {
         </tr>)}</tbody>
       </table></div>
     </section>
-    <AnnualCategories group={group} />
+    <AnnualCategories group={group} onOpen={setRanking} />
+    {ranking && <AnnualRankingDialog year={group.year} currency={group.currency}
+      initialScope={ranking.scope} initialBasis={ranking.basis} onClose={() => setRanking(null)} />}
     <section className="analysis-card history-execution-card">
       <header><div><p className="section-label">Monthly Statements</p><h2>各月执行明细</h2></div><span>点击月份查看月度报告</span></header>
       <AnnualMonthTable group={group} />
     </section>
   </div>;
+}
+
+function FlowRankingButton({ flow, basis = "ACTUAL", showFlow, onOpen }: {
+  flow: AnnualFlow;
+  basis?: RankingBasis;
+  showFlow?: boolean;
+  onOpen: (ranking: RankingRequest) => void;
+}) {
+  return <button type="button" className="annual-ranking-link" aria-haspopup="dialog"
+    aria-label={showFlow ? undefined : "查看" + flowLabel(flow) + "综合排名"}
+    onClick={() => onOpen({ scope: { flowType: flow }, basis })}>
+    <svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+      <path d="M2.5 15.25h13M4.25 12.2V8M9 12.2V2.75M13.75 12.2v-6" />
+    </svg>
+    {showFlow && flowLabel(flow)}综合排名
+  </button>;
 }
 
 function AnnualTrend({ group }: { group: HistoryYearGroup }) {
@@ -79,14 +105,14 @@ function AnnualTrend({ group }: { group: HistoryYearGroup }) {
   </section>;
 }
 
-function AnnualCategories({ group }: { group: HistoryYearGroup }) {
-  const [flow, setFlow] = useState<"INCOME" | "EXPENSE">("EXPENSE");
+function AnnualCategories({ group, onOpen }: { group: HistoryYearGroup; onOpen: (ranking: RankingRequest) => void }) {
+  const [flow, setFlow] = useState<AnnualFlow>("EXPENSE");
   const [basis, setBasis] = useState<RankingBasis>("ACTUAL");
-  const [selected, setSelected] = useState<string | null>(null);
+  const openCategory = useCallback((category: string) => onOpen({ scope: { category }, basis }), [basis, onOpen]);
   const hasPlan = group.plannedMonthCount > 0;
   const categories = useMemo(() => group.categories.filter((category) => category.flow_type === flow), [group.categories, flow]);
   const items = useMemo(() => categories.map((category) => ({
-    id: category.category, name: categoryLabel(category.category),
+    id: category.category, name: categoryLabel(category.category), color: annualCategoryColors[category.category],
     amount: basis === "ACTUAL" ? category.actual_to_date : category.planned_amount,
   })), [categories, basis]);
   return <section className="analysis-section">
@@ -98,20 +124,24 @@ function AnnualCategories({ group }: { group: HistoryYearGroup }) {
       </div>
     </header>
     <section className="analysis-card history-category-card">
-      <header><h3>{flowLabel(flow)}分类金额与占比</h3>
+      <header>
+        <div className="annual-category-heading">
+          <h3>{flowLabel(flow)}分类金额与占比</h3>
+          <FlowRankingButton flow={flow} basis={basis} showFlow onOpen={onOpen} />
+        </div>
         {hasPlan && <div className="segmented-control" role="group" aria-label="年度分类占比口径">
           <button type="button" aria-pressed={basis === "ACTUAL"} className={basis === "ACTUAL" ? "segment-active" : ""} onClick={() => setBasis("ACTUAL")}>实际占比</button>
           <button type="button" aria-pressed={basis === "PLANNED"} className={basis === "PLANNED" ? "segment-active" : ""} onClick={() => setBasis("PLANNED")}>计划占比</button>
         </div>}
       </header>
-      <AmountShareChart items={items} currency={group.currency} onItemClick={setSelected} label={`${group.year} 年${flowLabel(flow)}分类${basis === "ACTUAL" ? "实际" : "计划"}占比饼图`} />
+      <AmountShareChart items={items} currency={group.currency} onItemClick={openCategory} label={`${group.year} 年${flowLabel(flow)}分类${basis === "ACTUAL" ? "实际" : "计划"}占比饼图`} />
       <div className="table-scroll"><table className="data-table">
         <caption className="sr-only">年度分类结构对应数据</caption>
         <thead><tr><th>类别</th><th>计划金额</th><th>计划占比</th><th>实际金额</th><th>实际占比</th></tr></thead>
         <tbody>{categories.map((category) => <tr key={category.category}>
           <th scope="row">
             <button type="button" className="annual-category-link" aria-haspopup="dialog"
-              aria-label={"查看" + categoryLabel(category.category) + "项目排名"} onClick={() => setSelected(category.category)}>
+              aria-label={"查看" + categoryLabel(category.category) + "项目排名"} onClick={() => openCategory(category.category)}>
               {categoryLabel(category.category)} <span>查看排名</span>
             </button>
           </th>
@@ -121,8 +151,6 @@ function AnnualCategories({ group }: { group: HistoryYearGroup }) {
         </tr>)}</tbody>
       </table></div>
     </section>
-    {selected && <AnnualCategoryRanking year={group.year} category={selected} currency={group.currency}
-      initialBasis={basis} onClose={() => setSelected(null)} />}
   </section>;
 }
 

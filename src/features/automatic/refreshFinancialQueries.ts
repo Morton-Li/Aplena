@@ -16,14 +16,14 @@ export async function refreshFinancialQueries(client: QueryClient, change: Finan
   if (change.kind === "rule") {
     keys.push(queryKeys.plans, queryKeys.rates, ["month-preview"], queryKeys.budgetProjection, automaticQueryKeys.policies);
     // Removing a source changes the allowed actions on existing snapshots.
-    if (change.deleted) keys.push(["monthly-items"], ["automatic-occurrences"], queryKeys.annualCategoryItems());
+    if (change.deleted) keys.push(["monthly-items"], ["automatic-occurrences"], queryKeys.annualItems());
   } else {
     const suffix = change.kind === "monthly" ? [change.month] : [];
     keys.push(
       ["monthly-items", ...suffix], ["month-analytics", ...suffix], ["month-preview", ...suffix],
       ["actual-entries"],
       queryKeys.existingMonths, queryKeys.historyAnalytics, queryKeys.historySummary,
-      change.kind === "monthly" ? queryKeys.annualCategoryItems(change.month.slice(0, 4)) : queryKeys.annualCategoryItems(),
+      change.kind === "monthly" ? queryKeys.annualItems(change.month.slice(0, 4)) : queryKeys.annualItems(),
     );
     if (change.kind !== "monthly") keys.push(queryKeys.budgetProjection);
     if (change.kind === "loan") {
@@ -46,7 +46,7 @@ export async function refreshAutomaticChanges(queryClient: QueryClient, months: 
     queryClient.invalidateQueries({ queryKey: ["month-preview", month] }),
   ]);
   for (const year of new Set(months.map((month) => month.slice(0, 4)))) {
-    invalidations.push(queryClient.invalidateQueries({ queryKey: queryKeys.annualCategoryItems(year) }));
+    invalidations.push(queryClient.invalidateQueries({ queryKey: queryKeys.annualItems(year) }));
   }
   if (months.length > 0) invalidations.push(
     queryClient.invalidateQueries({ queryKey: ["actual-entries"] }),

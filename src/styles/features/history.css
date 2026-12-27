@@ -401,6 +401,64 @@
   margin-top: 0;
 }
 
+.annual-metric-label,
+.annual-category-heading {
+  display: flex;
+  align-items: center;
+}
+
+.annual-metric-label {
+  justify-content: space-between;
+  gap: 7px;
+  min-height: 18px;
+}
+
+.annual-ranking-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 0 4px 4px;
+  margin: -4px 0;
+  color: var(--accent-hover);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.45;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.annual-metric-label .annual-ranking-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.annual-category-heading {
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.annual-category-heading h3 {
+  margin: 0;
+}
+
+.annual-category-heading .annual-ranking-link {
+  gap: 6px;
+  margin: 0;
+  padding: 6px 10px;
+  background: #f6f9ff;
+  border: 1px solid #c9d9fa;
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.annual-category-heading .annual-ranking-link:hover {
+  background: #edf3ff;
+  border-color: #b6ccf8;
+}
+
 .annual-category-link,
 .annual-item-expand {
   padding: 3px 0;
@@ -449,6 +507,7 @@
 }
 
 .annual-ranking .table-scroll {
+  min-width: 0;
   max-height: 55dvh;
 }
 
@@ -501,4 +560,191 @@
   display: inline-block;
   min-width: 38px;
   margin: 0 6px 0 16px;
+}
+
+.annual-flow-ranking {
+  width: min(914px, 100%);
+  min-width: 0;
+}
+
+.annual-flow-ranking .dialog-header {
+  align-items: center;
+  gap: 18px;
+}
+
+.annual-flow-ranking .dialog-header .segmented-control {
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.annual-flow-ranking .dialog-header .segmented-control button {
+  padding: 7px 20px;
+}
+
+.annual-flow-ranking .icon-button {
+  margin-right: -7px;
+  color: #576679;
+  font-size: 24px;
+}
+
+.annual-flow-ranking .icon-button:hover {
+  color: var(--ink);
+  background: var(--surface-soft);
+}
+
+.annual-flow-ranking .annual-ranking-toolbar strong {
+  font-size: 22px;
+  letter-spacing: -0.02em;
+}
+
+.annual-flow-ranking .annual-ranking-table :is(th, td) {
+  padding-inline: 10px;
+}
+
+.annual-flow-ranking .annual-ranking-table :is(th, td):first-child {
+  width: 62px;
+  color: var(--muted);
+}
+
+.annual-flow-ranking .annual-ranking-row {
+  height: 44px;
+}
+
+.annual-flow-ranking .annual-item-name {
+  width: 22%;
+  min-width: 138px;
+}
+
+.annual-flow-ranking .annual-single-item {
+  display: inline-block;
+  padding-left: 19px;
+}
+
+.annual-ranking-table .annual-item-category {
+  color: #52617a;
+  text-align: left;
+}
+
+.annual-item-category span {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 7px;
+  border-radius: 50%;
+  vertical-align: 1px;
+}
+
+.annual-flow-ranking .annual-current-amount {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.annual-item-share {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.annual-item-share > span:last-child {
+  min-width: 51px;
+}
+
+.annual-share-track {
+  width: 72px;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: #ebf0f7;
+}
+
+.annual-share-track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #5d8ce9;
+}
+
+.annual-ranking-note {
+  margin: -6px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.annual-flow-ranking .annual-item-month,
+.annual-flow-ranking .annual-item-month th {
+  font-size: 11px;
+  font-weight: 500;
+}
+
+@media (max-width: 980px) {
+  .annual-flow-ranking .annual-ranking-table :is(th, td) {
+    padding-inline: 7px;
+  }
+
+  .annual-flow-ranking .annual-ranking-table :is(th, td):first-child {
+    width: 46px;
+  }
+
+  .annual-flow-ranking .annual-item-name {
+    min-width: 125px;
+  }
+
+  .annual-item-share {
+    gap: 4px;
+  }
+
+  .annual-share-track {
+    width: 34px;
+  }
+
+  .annual-category-heading,
+  .annual-flow-ranking .dialog-header {
+    gap: 10px;
+  }
+}
+
+@media (max-width: 800px) {
+  .annual-share-track {
+    display: none;
+  }
+
+  .annual-flow-ranking .dialog-body {
+    padding: 16px;
+  }
+}
+
+@media (max-width: 650px) {
+  .annual-flow-ranking .dialog-header {
+    gap: 5px;
+  }
+
+  .annual-flow-ranking .dialog-header h2 {
+    font-size: 20px;
+  }
+
+  .annual-flow-ranking .dialog-header .segmented-control button {
+    padding: 6px 9px;
+    font-size: 12px;
+  }
+}
+
+@media (max-height: 700px) {
+  .annual-flow-ranking .dialog-body {
+    padding-top: 14px;
+    gap: 12px;
+  }
+
+  .annual-flow-ranking .table-scroll {
+    max-height: calc(100dvh - 220px);
+  }
+
+  .annual-flow-ranking .annual-ranking-row {
+    height: 39px;
+  }
+
+  .annual-flow-ranking .annual-ranking-table :is(th, td) {
+    padding-block: 7px;
+  }
 }

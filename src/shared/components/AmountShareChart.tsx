@@ -4,14 +4,17 @@ import { decimalValue, formatMoney } from "../formatting/finance";
 import { PieAnalyticsChart } from "./PieAnalyticsChart";
 
 export function AmountShareChart({ items, currency, label, onItemClick }: {
-  items: Array<{ id: string; name: string; amount: string | null }>;
+  items: Array<{ id: string; name: string; amount: string | null; color?: string }>;
   currency: string;
   label: string;
   onItemClick?: (id: string) => void;
 }) {
   const data = useMemo(() => items.flatMap((item) => {
     const amount = decimalValue(item.amount);
-    return amount !== null && amount > 0 ? [{ id: item.id, name: item.name, value: amount }] : [];
+    return amount !== null && amount > 0 ? [{
+      id: item.id, name: item.name, value: amount,
+      itemStyle: item.color ? { color: item.color } : undefined,
+    }] : [];
   }), [items]);
   const option = useMemo(() => ({
     tooltip: {
