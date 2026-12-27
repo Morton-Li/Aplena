@@ -18,9 +18,17 @@ const ACTUAL_ENTRY_SELECT: &str = "SELECT e.*, m.month, m.category, s.base_curre
     FROM actual_entries e JOIN monthly_items m ON m.id = e.monthly_item_id \
     JOIN settings s ON s.id = 1";
 
+pub(crate) enum AnnualItemFilter {
+    Category(Category),
+    Flow(FlowType),
+}
+
 enum MonthlySelection {
     History,
-    AnnualCategory { year: String, category: Category },
+    Annual {
+        year: String,
+        filter: AnnualItemFilter,
+    },
     Month(YearMonth),
     Item(Uuid),
 }
@@ -436,17 +444,14 @@ impl Store {
         Self::read_monthly_items_on(&mut connection, MonthlySelection::Month(month)).await
     }
 
-    pub(crate) async fn list_annual_category_items(
+    pub(crate) async fn list_annual_items(
         &self,
         year: String,
-        category: Category,
+        filter: AnnualItemFilter,
     ) -> Result<Vec<StoredMonthlyItem>, StoreError> {
         let mut connection = self.acquire().await?;
-        Self::read_monthly_items_on(
-            &mut connection,
-            MonthlySelection::AnnualCategory { year, category },
-        )
-        .await
+        Self::read_monthly_items_on(&mut connection, MonthlySelection::Annual { year, filter })
+            .await
     }
 
     /// One joined read for history; summaries never perform a query per month.
@@ -479,15 +484,21 @@ impl Store {
         );
         match selection {
             MonthlySelection::History => {}
-            MonthlySelection::AnnualCategory { year, category } => {
+            MonthlySelection::Annual { year, filter } => {
                 // Bind the first and last month anchors so the month index also works for 9999.
                 query
                     .push(" WHERE m.month BETWEEN ")
                     .push_bind(format!("{year}-01-01"))
                     .push(" AND ")
-                    .push_bind(format!("{year}-12-01"))
-                    .push(" AND m.category = ")
-                    .push_bind(category.code());
+                    .push_bind(format!("{year}-12-01"));
+                match filter {
+                    AnnualItemFilter::Category(category) => {
+                        query.push(" AND m.category = ").push_bind(category.code());
+                    }
+                    AnnualItemFilter::Flow(flow) => {
+                        query.push(" AND m.flow_type = ").push_bind(flow.code());
+                    }
+                }
             }
             MonthlySelection::Month(month) => {
                 query

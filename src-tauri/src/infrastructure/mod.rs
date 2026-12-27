@@ -13,4 +13,5 @@ pub use models::{
     StoredExchangeRate, StoredMonthlyItem, StoredPlanItem, StoredSettings,
     StoredSoftwareUpdatePreferences,
 };
+pub(crate) use store::AnnualItemFilter;
 pub use store::Store;

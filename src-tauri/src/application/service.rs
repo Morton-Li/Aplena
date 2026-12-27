@@ -7,15 +7,15 @@ use std::{
 use chrono::Utc;
 use pfcm_domain::{
     ActualEntry, ActualEntryEffect, ActualEntryOrigin, Amount, CalendarDate, Category,
-    CurrencyCode, ExchangeRate, MonthlyItem, PlanItem, ProjectionInput, RecognitionMode, Settings,
-    YearMonth, calculate_budget_projection, monthly_equivalent, recognized_amount,
+    CurrencyCode, ExchangeRate, FlowType, MonthlyItem, PlanItem, ProjectionInput, RecognitionMode,
+    Settings, YearMonth, calculate_budget_projection, monthly_equivalent, recognized_amount,
 };
 use rust_decimal::{Decimal, RoundingStrategy};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use crate::infrastructure::{
-    ActualEntryExchangeSnapshot, DeletePlanResult, ExchangeRateDerivation, Store,
+    ActualEntryExchangeSnapshot, AnnualItemFilter, DeletePlanResult, ExchangeRateDerivation, Store,
     StoredActualEntry, StoredExchangeRate, StoredMonthlyItem, StoredPlanItem, StoredSettings,
 };
 
@@ -503,19 +503,39 @@ impl FinanceService {
         year: String,
         category: String,
     ) -> Result<Vec<MonthlyItemDto>, AppError> {
-        let _operation = self.operation_gate.read().await;
+        let category = Category::from_str(&category)
+            .map_err(|error| AppError::from_domain(error, Some("category")))?;
+        self.list_annual_items(year, AnnualItemFilter::Category(category))
+            .await
+    }
+
+    pub async fn list_annual_flow_items(
+        &self,
+        year: String,
+        flow_type: String,
+    ) -> Result<Vec<MonthlyItemDto>, AppError> {
+        let flow = FlowType::from_str(&flow_type)
+            .map_err(|error| AppError::from_domain(error, Some("flowType")))?;
+        self.list_annual_items(year, AnnualItemFilter::Flow(flow))
+            .await
+    }
+
+    async fn list_annual_items(
+        &self,
+        year: String,
+        filter: AnnualItemFilter,
+    ) -> Result<Vec<MonthlyItemDto>, AppError> {
         if year.len() != 4 || year == "0000" || !year.bytes().all(|b| b.is_ascii_digit()) {
             return Err(AppError::from_domain(
                 pfcm_domain::DomainError::InvalidYearMonth,
                 Some("year"),
             ));
         }
-        let category = Category::from_str(&category)
-            .map_err(|error| AppError::from_domain(error, Some("category")))?;
+        let _operation = self.operation_gate.read().await;
         Ok(self
             .current_store()
             .await
-            .list_annual_category_items(year, category)
+            .list_annual_items(year, filter)
             .await?
             .into_iter()
             .map(monthly_item_dto)

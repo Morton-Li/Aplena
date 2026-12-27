@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ActualEntryInput, MonthAnalytics, MonthlyItem } from "../../shared/api/finance";
+import type { ActualEntryInput, AnnualFlow, MonthAnalytics, MonthlyItem } from "../../shared/api/finance";
 import { MonthlyPage } from "../monthly/MonthlyPage";
 import { HistoryPage } from "./HistoryPage";
 import { buildAnnualRanking } from "./annualRanking";
@@ -33,11 +33,12 @@ function Location() {
   return <output aria-label="当前地址">{location.pathname}{location.search}</output>;
 }
 
-function setup({ route = "/history", needsInitialization = false, historyMonths = [], annualItems }: {
+function setup({ route = "/history", needsInitialization = false, historyMonths = [], annualItems, flowItems }: {
   route?: string;
   needsInitialization?: boolean;
   historyMonths?: MonthAnalytics[];
   annualItems?: (category: string) => MonthlyItem[];
+  flowItems?: (flow: AnnualFlow) => MonthlyItem[];
 } = {}) {
   let items: MonthlyItem[] = [];
   let initialized = false;
@@ -46,6 +47,7 @@ function setup({ route = "/history", needsInitialization = false, historyMonths 
     switch (command) {
       case "get_history_summary": return { months: historyMonths } as never;
       case "list_annual_category_items": return annualItems?.((args as { category: string }).category) as never;
+      case "list_annual_flow_items": return flowItems?.((args as { flowType: AnnualFlow }).flowType) as never;
       case "list_existing_months": return historyMonths.map((month) => month.month) as never;
       case "get_month_analytics": return (historyMonths.find((month) => month.month === (args as { month: string }).month) ?? { ...previous, month: (args as { month: string }).month, total_item_count: 0 }) as never;
       case "get_startup_status": return { current_month: "2026-11", initialization: null, error: null } as never;
@@ -262,7 +264,7 @@ describe("annual reports", () => {
   });
 });
 
-describe("annual category rankings", () => {
+describe("annual project rankings", () => {
   const planned: MonthlyItem = {
     ...monthly, id: "jan", month: "2026-01", source_plan_item_id: "rule-1", item_name: "旧名称",
     item_source: "PLANNED", item_origin: "PLAN_LINKED", has_plan_baseline: true, planned_amount: "80.00", actual_amount: "50.00",
@@ -283,6 +285,88 @@ describe("annual category rankings", () => {
       { category: "FIXED_INCOME", flow_type: "INCOME", planned_amount: "500.00", actual_to_date: "600.00", planned_share_percent: "100.00", actual_share_percent: "100.00" },
     ],
   };
+
+  it("opens either total on demand, ranks all categories against that flow and reuses the data when sorting or splitting", async () => {
+    const expenses = [
+      ...items,
+      { ...planned, id: "fixed", source_plan_item_id: "insurance", category: "FIXED_COMMITMENT_EXPENSE",
+        item_name: "商业保险", planned_amount: "60.00", actual_amount: "240.00" },
+      { ...monthly, id: "trip", category: "DISCRETIONARY_BUDGET", item_name: "旅行", actual_amount: "60.00" },
+    ];
+    const income = [
+      { ...planned, category: "FIXED_INCOME", flow_type: "INCOME", item_name: "工资", planned_amount: "500.00", actual_amount: "540.00" },
+      { ...monthly, category: "VARIABLE_INCOME", flow_type: "INCOME", item_name: "奖金", actual_amount: "60.00" },
+    ];
+    setup({
+      route: "/history/year/2026",
+      historyMonths: [{ ...report, expense: { ...metric, planned: "400.00", actual_to_date: "500.00" } }],
+      flowItems: (flow) => flow === "EXPENSE" ? expenses : income,
+    });
+    const summary = within(await screen.findByRole("region", { name: "2026 年核心指标" }));
+    expect(invoke).toHaveBeenCalledTimes(1);
+    fireEvent.click(summary.getByRole("button", { name: "查看支出综合排名" }));
+    const dialog = within(screen.getByRole("dialog", { name: "项目综合排名" }));
+    const table = within(await dialog.findByRole("table", { name: "支出综合排名" }));
+    expect(invoke).toHaveBeenCalledWith("list_annual_flow_items", { year: "2026", flowType: "EXPENSE" });
+    expect(dialog.getByText("实际支出合计 · 3 个类别 · 5 项")).toBeInTheDocument();
+    expect(dialog.getByText("¥ 500.00")).toBeInTheDocument();
+    expect(table.getAllByRole("row")[1]).toHaveTextContent(/商业保险.*固定承诺支出.*48.00%/);
+    expect(table.getByRole("row", { name: /水电费/ })).toHaveTextContent(/必要支出.*24.00%/);
+    expect(table.getByRole("row", { name: /旅行/ })).toHaveTextContent(/自主性预算.*计划外.*12.00%/);
+    expect(dialog.getByText("1 项未录入实际金额，不参与实际排名。")).toBeInTheDocument();
+    fireEvent.click(table.getByRole("button", { name: "计划金额" }));
+    expect(table.getAllByRole("row")[1]).toHaveTextContent(/通勤.*45.00%/);
+    expect(dialog.getByText("2 项没有计划基准，不参与计划排名。")).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole("button", { name: "按月分列" }));
+    expect(table.getAllByRole("row")).toHaveLength(7);
+    expect(table.getByRole("row", { name: /旧名称/ })).toHaveTextContent("20.00%");
+    expect(invoke).toHaveBeenCalledTimes(2);
+    fireEvent.click(dialog.getByRole("button", { name: "收入" }));
+    const incomeTable = within(await dialog.findByRole("table", { name: "收入综合排名" }));
+    expect(invoke).toHaveBeenCalledWith("list_annual_flow_items", { year: "2026", flowType: "INCOME" });
+    expect(incomeTable.getByRole("button", { name: "计划金额" })).toHaveAttribute("aria-pressed", "true");
+    expect(incomeTable.getAllByRole("row")[1]).toHaveTextContent(/工资.*固定收入.*100.00%/);
+    fireEvent.click(dialog.getByRole("button", { name: "关闭" }));
+    fireEvent.click(summary.getByRole("button", { name: "查看收入综合排名" }));
+    expect(await screen.findByRole("row", { name: /奖金.*浮动收入/ })).toHaveTextContent("10.00%");
+    expect(writes()).toHaveLength(0);
+  });
+
+  it("inherits the structure basis, keeps one source across category changes and shows the original monthly categories", async () => {
+    const changed = { ...items[1], category: "FIXED_COMMITMENT_EXPENSE" };
+    setup({ route: "/history/year/2026", historyMonths: [report], flowItems: () => [planned, changed] });
+    fireEvent.click(await screen.findByRole("button", { name: "计划占比" }));
+    fireEvent.click(screen.getByRole("button", { name: "支出综合排名" }));
+    const table = within(await screen.findByRole("table", { name: "支出综合排名" }));
+    expect(table.getByRole("columnheader", { name: "计划金额" })).toHaveAttribute("aria-sort", "descending");
+    expect(table.getByRole("row", { name: /多个类别/ })).toHaveTextContent(/水电费.*160.00.*120.00.*100.00%/);
+    fireEvent.click(table.getByRole("button", { name: /水电费/ }));
+    expect(table.getByRole("row", { name: /旧名称/ })).toHaveTextContent("必要支出");
+    expect(table.getByRole("row", { name: /固定承诺支出/ })).toHaveTextContent("70.00");
+    fireEvent.click(table.getByRole("link", { name: "查看 2026 年 1 月 详细报告" }));
+    expect(screen.getByLabelText("当前地址")).toHaveTextContent("/history/2026-01");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("retries a flow read, falls back to signed actuals without plans and lets users leave an empty direction", async () => {
+    const read = vi.fn().mockRejectedValueOnce(new Error("offline")).mockReturnValueOnce([])
+      .mockReturnValueOnce([{ ...monthly, actual_amount: "120.00" }, {
+        ...monthly, id: "return", item_name: "退款", category: "DISCRETIONARY_BUDGET", actual_amount: "-20.00",
+      }]);
+    setup({ route: "/history/year/2026", historyMonths: [report], flowItems: read });
+    fireEvent.click(await screen.findByRole("button", { name: "收入结构" }));
+    fireEvent.click(screen.getByRole("button", { name: "计划占比" }));
+    fireEvent.click(screen.getByRole("button", { name: "收入综合排名" }));
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.click(await dialog.findByRole("button", { name: "重试" }));
+    expect(await dialog.findByText("该年度暂无收入项目。")).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole("button", { name: "支出" }));
+    const table = within(await dialog.findByRole("table", { name: "支出综合排名" }));
+    expect(table.queryByText("计划金额")).not.toBeInTheDocument();
+    expect(table.getByText("120.00%")).toBeInTheDocument();
+    expect(table.getByText("−20.00%")).toBeInTheDocument();
+    expect(read.mock.calls).toEqual([["INCOME"], ["INCOME"], ["EXPENSE"]]);
+  });
 
   it("reads a single category on demand and ranks combined or separate months by either amount", async () => {
     setup({ route: "/history/year/2026", historyMonths: [report], annualItems: () => items });
