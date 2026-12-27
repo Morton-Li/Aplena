@@ -1,0 +1,85 @@
+/* Reveal the live workspace between the curve and the moving brand. */
+.launch-backdrop,
+.launch-foreground {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  user-select: none;
+}
+
+.launch-backdrop {
+  background: radial-gradient(ellipse at 46% 46%, #102d48, #0a2037 43%, #071526 81%, #06111e);
+}
+
+.launch-workspace {
+  position: relative;
+  z-index: 1;
+  height: 100%;
+  clip-path: inset(50%);
+}
+
+.launch-workspace .brand-block {
+  visibility: hidden;
+}
+
+.launch-foreground {
+  z-index: 2;
+}
+
+.launch-signature {
+  position: absolute;
+  top: 41%;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: clamp(10px, 1.5vw, 16px);
+  color: #f8fafc;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.launch-mark {
+  flex: none;
+  display: block;
+  width: clamp(76px, 12vw, 130px);
+  height: clamp(76px, 12vw, 130px);
+  transform-box: border-box;
+  transform-origin: center;
+}
+
+.launch-type,
+.launch-word {
+  position: relative;
+}
+
+.launch-word {
+  padding: 0 0.045em 0.045em 0;
+  font-size: clamp(39px, 6.8vw, 78px);
+  font-weight: 620;
+  line-height: 1.03;
+  letter-spacing: -0.049em;
+}
+
+.launch-source {
+  display: block;
+  width: max-content;
+  visibility: hidden;
+}
+
+.launch-lettering {
+  position: absolute;
+  top: 0;
+  left: 0;
+  white-space: nowrap;
+}
+
+.launch-caption {
+  margin: 0.77em 0 0 0.28em;
+  color: #a0c5e0;
+  white-space: nowrap;
+  font-size: clamp(10px, 1.08vw, 12px);
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: 0.25em;
+  transform-origin: 0 0;
+}
