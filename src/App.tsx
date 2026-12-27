@@ -32,6 +32,7 @@ import {
   SoftwareUpdateRestartDialog,
 } from "./features/software-updates/SoftwareUpdateProvider";
 import { AutomaticEntryProvider } from "./features/automatic/AutomaticEntryProvider";
+import { LaunchFrame, DismissLaunch } from "./features/launch/LaunchFrame";
 import { DiagnosticDetails } from "./shared/components/DiagnosticDetails";
 import { SectionErrorBoundary } from "./shared/components/QueryState";
 import {
@@ -80,9 +81,11 @@ export function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <HashRouter>
-        <ApplicationErrorBoundary>
-          <NativeBootstrap />
-        </ApplicationErrorBoundary>
+        <LaunchFrame>
+          <ApplicationErrorBoundary>
+            <NativeBootstrap />
+          </ApplicationErrorBoundary>
+        </LaunchFrame>
       </HashRouter>
     </QueryClientProvider>
   );
@@ -334,6 +337,7 @@ function ApplicationFrameState({
 }) {
   return (
     <div className="app-shell app-shell-state">
+      {tone === "error" && <DismissLaunch />}
       <WindowDragRegion />
       <AppSidebar />
       <main className="main-content" aria-live={tone === "error" ? "assertive" : "polite"}>
