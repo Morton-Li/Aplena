@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installHarness, invokeMock, listenMock } from "../../test/appHarness";
@@ -39,11 +39,13 @@ afterEach(() => {
 it("loads the dashboard during one 3.2 s launch and reveals the same mounted page", async () => {
   installHarness();
   const { container } = render(<StrictMode><App /></StrictMode>);
-  const dashboard = await screen.findByText("2026 年 8 月", { selector: "h1" });
-  expect(dashboard.closest("[inert]")).toHaveClass("launch-workspace");
+  // Give the lazy route the launch window and ignore the artwork's per-frame mutations.
+  const workspace = container.querySelector<HTMLElement>(".launch-workspace")!;
+  const dashboard = await within(workspace).findByText("2026 年 8 月", { selector: "h1" }, { timeout: 3_200 });
+  expect(dashboard.closest("[inert]")).toBe(workspace);
   expect(container.querySelector(".launch-curve text")).toBeNull();
   const running = animate.mock.results.map(({ value }) => value).filter((animation) => !animation.cancel.mock.calls.length);
-  const reveal = running.find((animation) => animation.element.matches(".launch-workspace"));
+  const reveal = running.find((animation) => animation.element === workspace);
   const dock = running.find((animation) => animation.element.matches(".launch-mark"));
   expect(dock.options).toMatchObject({ delay: 2240, duration: 480 });
   expect(reveal.options).toMatchObject({ delay: 2720, duration: 480 });
